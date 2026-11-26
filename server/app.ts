@@ -152,7 +152,9 @@ export async function createApp(
       attempts.set(ip, bucket);
     }
     const row = await db
-      .prepare(`SELECT ${userColumns},password_hash,session_version FROM users WHERE username=?`)
+      .prepare(
+        `SELECT ${userColumns},password_hash,session_version FROM users WHERE username=? AND deleted_at IS NULL`,
+      )
       .get(input.username);
     const valid = await verifyPassword(
       input.password,
@@ -320,7 +322,11 @@ export async function createApp(
     });
   });
   app.get('/api/users', dispatcher, async (_req, res) =>
-    res.json(await db.prepare(`SELECT ${userColumns} FROM users ORDER BY role,username`).all()),
+    res.json(
+      await db
+        .prepare(`SELECT ${userColumns} FROM users WHERE deleted_at IS NULL ORDER BY role,username`)
+        .all(),
+    ),
   );
   app.post('/api/users', dispatcher, async (req, res) => {
     const input = accountInput.parse(req.body);
@@ -383,6 +389,22 @@ export async function createApp(
     });
     res.status(201).json({ id });
   });
+  async function accountForChange(id: string, version: number) {
+    const account = await db
+      .prepare(`SELECT ${userColumns} FROM users WHERE id=? AND deleted_at IS NULL`)
+      .get(id);
+    if (!account) throw new DomainError(404, 'Účet nebyl nalezen.');
+    if (account.version !== version)
+      throw new DomainError(409, 'Účet mezitím upravil jiný dispečer. Načtěte aktuální stav.');
+    return account;
+  }
+  async function requireAnotherDispatcher() {
+    const count = await db
+      .prepare("SELECT COUNT(*) AS n FROM users WHERE role='dispatcher' AND active=1")
+      .get();
+    if (Number(count!.n) <= 1)
+      throw new DomainError(422, 'Poslední aktivní dispečer musí zůstat zachovaný.');
+  }
   app.patch('/api/users/:id', dispatcher, async (req, res) => {
     const input = z
       .object({
@@ -396,23 +418,9 @@ export async function createApp(
       .parse(req.body);
     await transaction(db, async () => {
       await reauthorize(req, true);
-      const old = await db
-        .prepare(`SELECT ${userColumns} FROM users WHERE id=?`)
-        .get(req.params.id as string);
-      if (!old) throw new DomainError(404, 'Účet nebyl nalezen.');
-      if (old.version !== input.version)
-        throw new DomainError(409, 'Účet mezitím upravil jiný dispečer. Načtěte aktuální stav.');
-      if (
-        old.role === 'dispatcher' &&
-        old.active &&
-        (!input.active || input.role !== 'dispatcher') &&
-        Number(
-          (await db
-            .prepare("SELECT COUNT(*) AS n FROM users WHERE role='dispatcher' AND active=1")
-            .get())!.n,
-        ) <= 1
-      )
-        throw new DomainError(422, 'Poslední aktivní dispečer musí zůstat zachovaný.');
+      const old = await accountForChange(req.params.id as string, input.version);
+      if (old.role === 'dispatcher' && old.active && (!input.active || input.role !== 'dispatcher'))
+        await requireAnotherDispatcher();
       if (
         input.role === 'driver' &&
         (!input.employeeId ||
@@ -454,6 +462,28 @@ export async function createApp(
     });
     res.json({ ok: true });
   });
+  app.delete('/api/users/:id', dispatcher, async (req, res) => {
+    const { version } = z.object({ version: z.number().int().positive() }).parse(req.body);
+    const id = req.params.id as string;
+    await transaction(db, async () => {
+      await reauthorize(req, true);
+      const old = await accountForChange(id, version);
+      if (old.role === 'dispatcher' && old.active) await requireAnotherDispatcher();
+      await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+      // Keep the identity referenced by audit and operational records. The existing role
+      // constraint requires an employee for a driver, so the inert row uses dispatcher.
+      await db
+        .prepare(
+          `UPDATE users SET deleted_at=?,username=?,display_name='Smazaný účet',password_hash='',
+           active=0,role='dispatcher',employee_id=NULL,must_change_password=0,
+           version=version+1,session_version=session_version+1 WHERE id=?`,
+        )
+        .run(Date.now(), `deleted:${id}`, id);
+      await audit(db, req.user, 'user.deleted', 'user', id, old, null, req.correlationId);
+    });
+    if (req.user.id === id) setCookie(res, '', 0);
+    res.json({ ok: true });
+  });
   app.post('/api/users/:id/reset-password', dispatcher, async (req, res) => {
     const input = z
       .object({ password: passwordInput, version: z.number().int().positive() })
@@ -461,7 +491,11 @@ export async function createApp(
     const encoded = await hashPassword(input.password);
     await transaction(db, async () => {
       await reauthorize(req, true);
-      if (!(await db.prepare('SELECT id FROM users WHERE id=?').get(req.params.id as string)))
+      if (
+        !(await db
+          .prepare('SELECT id FROM users WHERE id=? AND deleted_at IS NULL')
+          .get(req.params.id as string))
+      )
         throw new DomainError(404, 'Účet nebyl nalezen.');
       const result = await db
         .prepare(

@@ -6,8 +6,9 @@ import { asStore } from '../server/store';
 import { initDispatcher } from '../server/seed';
 import { createApp } from '../server/app';
 import { fleetContract } from './fleet-contract';
+import { accountDeletionContract } from './account-deletion-contract';
 
-fleetContract('SQLite', async () => {
+async function httpFixture() {
   const raw = openDb(':memory:');
   await initDispatcher(raw, 'dispecer', 'ProductionTest!2026');
   const db = asStore(raw);
@@ -46,4 +47,7 @@ fleetContract('SQLite', async () => {
       await db.close();
     },
   };
-});
+}
+
+fleetContract('SQLite', httpFixture);
+accountDeletionContract('SQLite', httpFixture);

@@ -6,6 +6,7 @@ import {
   Search,
   LoaderCircle,
   LockKeyhole,
+  Trash2,
   UsersRound,
   Check,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ export function Accounts({ data, refresh }: { data: Bootstrap; refresh: () => Pr
   const [editing, setEditing] = useState<User | null>(null);
   const [create, setCreate] = useState(false);
   const [reset, setReset] = useState<User | null>(null);
+  const [deleting, setDeleting] = useState<User | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [role, setRole] = useState('driver');
@@ -50,6 +52,7 @@ export function Accounts({ data, refresh }: { data: Bootstrap; refresh: () => Pr
     setEditing(null);
     setCreate(false);
     setReset(null);
+    setDeleting(null);
     setDirty(false);
     setFormError(null);
   };
@@ -59,7 +62,13 @@ export function Accounts({ data, refresh }: { data: Bootstrap; refresh: () => Pr
     setFormError(null);
     const f = new FormData(e.currentTarget);
     try {
-      if (reset)
+      if (deleting) {
+        await api(`/users/${deleting.id}`, {
+          method: 'DELETE',
+          body: { version: deleting.version },
+        });
+        setUsers((current) => current.filter((user) => user.id !== deleting.id));
+      } else if (reset)
         await api(`/users/${reset.id}/reset-password`, {
           method: 'POST',
           body: { password: f.get('password'), version: reset.version },
@@ -93,18 +102,21 @@ export function Accounts({ data, refresh }: { data: Bootstrap; refresh: () => Pr
           },
         });
       close();
-      await load();
+      if (deleting?.id !== data.user.id) await load();
       await refresh();
       window.dispatchEvent(
         new CustomEvent('forester:toast', {
-          detail: reset
-            ? 'Dočasné heslo je nastavené. Staré přihlášení je zneplatněné.'
-            : 'Účet je uložený.',
+          detail: deleting
+            ? 'Účet byl smazán.'
+            : reset
+              ? 'Dočasné heslo je nastavené. Staré přihlášení je zneplatněné.'
+              : 'Účet je uložený.',
         }),
       );
     } catch (err) {
       setFormError(err);
-      if (err instanceof ApiError && err.status === 409) await load();
+      if (err instanceof ApiError && (err.status === 409 || (deleting && err.status === 404)))
+        await load();
     } finally {
       setBusy(false);
     }
@@ -213,6 +225,14 @@ export function Accounts({ data, refresh }: { data: Bootstrap; refresh: () => Pr
                 >
                   <LockKeyhole size={17} />
                 </button>
+                <button
+                  className="icon-button account-delete"
+                  aria-label={`Smazat účet ${u.username}`}
+                  title="Smazat účet"
+                  onClick={() => setDeleting(u)}
+                >
+                  <Trash2 size={17} />
+                </button>
               </div>
             </div>
           ))
@@ -225,9 +245,32 @@ export function Accounts({ data, refresh }: { data: Bootstrap; refresh: () => Pr
         )}
         <div className="table-footer">
           <ShieldCheck size={15} />
-          <span>Deaktivace ihned ukončí všechna přihlášení účtu. Historie zůstane zachovaná.</span>
+          <span>
+            Deaktivace i smazání ihned ukončí všechna přihlášení. Historie zůstane zachovaná.
+          </span>
         </div>
       </section>
+      {deleting && (
+        <Dialog
+          title="Smazat účet?"
+          description={`Smažete účet ${deleting.display_name} (@${deleting.username}) a ukončíte jeho přihlášení. Historie zůstane zachovaná.${deleting.employee_id ? ' Profil řidiče zůstane ve vozovém parku.' : ''}`}
+          onClose={() => {
+            if (!busy) close();
+          }}
+        >
+          <form onSubmit={save}>
+            <Message error={formError} />
+            <div className="modal-footer">
+              <Button secondary onClick={close} disabled={busy}>
+                Zrušit
+              </Button>
+              <Button type="submit" className="account-delete-confirm" disabled={busy}>
+                {busy ? 'Mazání…' : 'Smazat účet'}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
       {(create || editing || reset) && (
         <Dialog
           title={reset ? 'Obnovit přístup' : editing ? 'Upravit účet' : 'Nový člen týmu'}

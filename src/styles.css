@@ -1390,6 +1390,25 @@ svg {
   gap: 10px;
   margin-left: 20px;
 }
+.account-delete {
+  width: 44px;
+  height: 44px;
+}
+.account-delete:hover {
+  background: #a53d341c;
+  color: #a53d34;
+}
+:root[data-theme='dark'] .account-delete:hover {
+  color: #ffb6a8;
+}
+.account-delete-confirm {
+  min-height: 44px;
+  background: #a53d34;
+  border-color: #a53d34;
+}
+.account-delete-confirm:hover {
+  background: #8d342c;
+}
 .audit-row {
   width: 100%;
   display: flex;

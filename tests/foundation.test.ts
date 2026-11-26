@@ -796,7 +796,7 @@ test('Migrace jsou opakovatelné, demo seed nezmění existující práci', asyn
     const count = db.prepare('SELECT COUNT(*) AS n FROM orders').get()!.n;
     await seedDemo(db);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders').get()!.n, count);
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get()!.n, 3);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get()!.n, 4);
   } finally {
     db.close();
   }

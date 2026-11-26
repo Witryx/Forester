@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Store } from '../server/store';
 import type { Fleet, Driver, FleetVehicle } from '../shared/types';
 
-type Fixture = {
+export type HttpFixture = {
   db: Store;
   call: (
     path: string,
@@ -51,7 +51,7 @@ export const trailerBody = {
   note: '',
 };
 
-export function fleetContract(label: string, fixture: () => Promise<Fixture>) {
+export function fleetContract(label: string, fixture: () => Promise<HttpFixture>) {
   test(`${label}: správa řidičů a techniky, validace, verze a audit`, async () => {
     const f = await fixture();
     try {
