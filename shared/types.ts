@@ -116,5 +116,10 @@ export interface Fleet {
   vehicles: FleetVehicle[];
   trailers: FleetTrailer[];
   assignments: Assignment[];
+  equipmentReservations: {
+    vehicle_id: string | null;
+    trailer_id: string | null;
+    driver_id: string;
+  }[];
   fetchedAt: number;
 }

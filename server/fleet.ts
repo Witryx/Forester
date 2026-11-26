@@ -9,6 +9,7 @@ const name = z.string().trim().min(1).max(80);
 const note = z.string().trim().max(2000).default('');
 const version = z.number().int().positive();
 const positive = z.number().int().positive().max(200000).nullable();
+const activeReservation = "r.starts_at<=? AND (r.ends_at>? OR o.status='in_progress')";
 const driverInput = z.object({
   firstName: name,
   lastName: name,
@@ -105,7 +106,8 @@ export async function getFleet(db: Store): Promise<Fleet> {
     .all(now, now);
   const reservations = await db
     .prepare(
-      "SELECT r.* FROM reservations r JOIN orders o ON o.id=r.order_id WHERE r.starts_at<=? AND (r.ends_at>? OR o.status='in_progress')",
+      `SELECT r.employee_id,r.vehicle_id,r.trailer_id,o.employee_id AS driver_id
+       FROM reservations r JOIN orders o ON o.id=r.order_id WHERE ${activeReservation}`,
     )
     .all(now, now);
   function availability(row: Row, key: string): Availability {
@@ -127,6 +129,9 @@ export async function getFleet(db: Store): Promise<Fleet> {
     })),
     trailers: trailers.map((row) => ({ ...row, availability: availability(row, 'trailer_id') })),
     assignments,
+    equipmentReservations: reservations
+      .filter(({ vehicle_id, trailer_id, driver_id }) => (vehicle_id || trailer_id) && driver_id)
+      .map(({ vehicle_id, trailer_id, driver_id }) => ({ vehicle_id, trailer_id, driver_id })),
     fetchedAt: now,
   } as unknown as Fleet;
 }
@@ -298,7 +303,8 @@ export function registerFleet(
             if (
               await db
                 .prepare(
-                  `SELECT r.id FROM reservations r JOIN orders o ON o.id=r.order_id WHERE r.${key}=? AND r.starts_at<=? AND (r.ends_at>? OR o.status='in_progress') AND o.employee_id<>?`,
+                  `SELECT r.id FROM reservations r JOIN orders o ON o.id=r.order_id
+                   WHERE r.${key}=? AND ${activeReservation} AND o.employee_id<>?`,
                 )
                 .get(id, now, now, driver.id)
             )

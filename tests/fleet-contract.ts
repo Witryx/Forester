@@ -290,6 +290,15 @@ export function fleetContract(label: string, fixture: () => Promise<Fixture>) {
       assert.equal(fleet.vehicles[0].availability, 'busy');
       assert.equal(fleet.trailers[0].availability, 'busy');
       assert.equal(fleet.drivers.find((d) => d.id === first)!.availability, 'busy');
+      assert.equal(fleet.equipmentReservations.length, 2);
+      assert.deepEqual(
+        fleet.equipmentReservations.find((reservation) => reservation.vehicle_id === vehicle),
+        { vehicle_id: vehicle, trailer_id: null, driver_id: first },
+      );
+      assert.deepEqual(
+        fleet.equipmentReservations.find((reservation) => reservation.trailer_id === trailer),
+        { vehicle_id: null, trailer_id: trailer, driver_id: first },
+      );
       assert.equal(
         (
           await f.call(
