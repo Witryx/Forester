@@ -248,6 +248,7 @@ export function FleetPage({
       (vehicle) =>
         vehicle.id === (current?.vehicle_id ?? (scope === 'vehicles' ? detail?.id : undefined)),
     );
+  const inlineGallery = driverView && detail?.photos?.length === 1;
   if (driverView && !selectedId)
     return (
       <div className="empty-state">
@@ -336,7 +337,15 @@ export function FleetPage({
                   )}
                 </div>
               </section>
-              <div className={fleet ? 'fleet-detail-grid' : undefined}>
+              <div
+                className={
+                  fleet
+                    ? 'fleet-detail-grid'
+                    : inlineGallery
+                      ? 'fleet-detail-grid fleet-detail-photo-grid'
+                      : undefined
+                }
+              >
                 <section className="panel fleet-section">
                   <h2>{isDriver(detail) ? 'Kontaktní údaje' : 'Technické údaje'}</h2>
                   <dl className="fleet-facts">
@@ -411,27 +420,9 @@ export function FleetPage({
                     )}
                   </section>
                 )}
+                {inlineGallery && <FleetGallery detail={detail} />}
               </div>
-              {'photos' in detail && !!detail.photos?.length && (
-                <section className="panel fleet-section">
-                  <h2>Fotografie tahače</h2>
-                  <div className="fleet-gallery">
-                    {detail.photos.map((_photo, index) => (
-                      <a
-                        key={index}
-                        href={`/api/vehicles/${detail.id}/photos/${index}?v=${detail.version}`}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <img
-                          src={`/api/vehicles/${detail.id}/photos/${index}?v=${detail.version}`}
-                          alt={`Tahač ${itemName(detail)} – fotografie ${index + 1}`}
-                        />
-                      </a>
-                    ))}
-                  </div>
-                </section>
-              )}
+              {!inlineGallery && <FleetGallery detail={detail} />}
               {!driverView && (
                 <section className="panel fleet-section">
                   <h2>Historie přiřazení</h2>
@@ -965,6 +956,25 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
     </div>
   );
 }
+function FleetGallery({ detail }: { detail: ItemDetail }) {
+  if (!detail.photos?.length) return null;
+  return (
+    <section className="panel fleet-section fleet-gallery-panel">
+      <h2>Fotografie tahače</h2>
+      <div className="fleet-gallery">
+        {detail.photos.map((_photo, index) => {
+          const url = `/api/vehicles/${detail.id}/photos/${index}?v=${detail.version}`;
+          return (
+            <a key={index} href={url} target="_blank" rel="noreferrer">
+              <img src={url} alt={`Tahač ${itemName(detail)} – fotografie ${index + 1}`} />
+            </a>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function Rig({
   fleet,
   assignment,
