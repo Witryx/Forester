@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { audit, type Store, type Row } from './store.js';
 import { DomainError } from './errors.js';
+import { removeAccount } from './accounts.js';
 import type { Availability, Fleet } from '../shared/types.js';
 
 const name = z.string().trim().min(1).max(80);
@@ -95,7 +96,7 @@ export async function getFleet(db: Store): Promise<Fleet> {
     .all();
   const assignments = await db
     .prepare(
-      'SELECT * FROM default_assignments WHERE starts_at<=? AND (ends_at IS NULL OR ends_at>?)',
+      'SELECT * FROM default_assignments WHERE employee_id IS NOT NULL AND starts_at<=? AND (ends_at IS NULL OR ends_at>?)',
     )
     .all(now, now);
   const absences = await db
@@ -130,7 +131,7 @@ export async function getFleet(db: Store): Promise<Fleet> {
     trailers: trailers.map((row) => ({ ...row, availability: availability(row, 'trailer_id') })),
     assignments,
     equipmentReservations: reservations
-      .filter(({ vehicle_id, trailer_id, driver_id }) => (vehicle_id || trailer_id) && driver_id)
+      .filter(({ vehicle_id, trailer_id }) => vehicle_id || trailer_id)
       .map(({ vehicle_id, trailer_id, driver_id }) => ({ vehicle_id, trailer_id, driver_id })),
     fetchedAt: now,
   } as unknown as Fleet;
@@ -160,7 +161,7 @@ export function registerFleet(
         const history = await db
           .prepare(
             `SELECT a.*,e.first_name,e.last_name,v.plate,t.plate AS trailer_plate
-          FROM default_assignments a JOIN employees e ON e.id=a.employee_id
+          FROM default_assignments a LEFT JOIN employees e ON e.id=a.employee_id
           JOIN vehicles v ON v.id=a.vehicle_id LEFT JOIN trailers t ON t.id=a.trailer_id
           WHERE a.${key}=? ORDER BY a.starts_at DESC LIMIT 20`,
           )
@@ -228,6 +229,77 @@ export function registerFleet(
       res.json({ ok: true });
     });
   }
+  app.delete('/api/drivers/:id', dispatcher, async (req, res) => {
+    const { version: expected } = z.object({ version }).parse(req.body);
+    const id = String(req.params.id);
+    await db.transaction(async () => {
+      await reauthorize(req, true);
+      const driver = await db
+        .prepare('SELECT version FROM employees WHERE id=? AND archived_at IS NULL')
+        .get(id);
+      if (!driver) throw new DomainError(404, 'Řidič nebyl nalezen.');
+      if (driver.version !== expected)
+        throw new DomainError(409, 'Řidič se mezitím změnil. Načtěte aktuální stav.');
+      const account = await db.prepare('SELECT id FROM users WHERE employee_id=?').get(id);
+      if (account) {
+        await removeAccount(db, String(account.id));
+        await db.prepare('DELETE FROM notifications WHERE recipient_id=?').run(account.id);
+        await audit(
+          db,
+          req.user,
+          'user.deleted',
+          'user',
+          String(account.id),
+          null,
+          null,
+          req.correlationId,
+        );
+      }
+
+      await endAssignments('employee_id', id);
+      await db
+        .prepare('UPDATE default_assignments SET employee_id=NULL WHERE employee_id=?')
+        .run(id);
+      await db.prepare('DELETE FROM absences WHERE employee_id=?').run(id);
+      await db.prepare('UPDATE fuel_records SET employee_id=NULL WHERE employee_id=?').run(id);
+
+      // A running transport still holds its equipment. Future transports return to planning.
+      await db
+        .prepare(
+          `DELETE FROM reservations WHERE employee_id=? OR order_id IN (
+           SELECT id FROM orders WHERE employee_id=? AND status<>'in_progress')`,
+        )
+        .run(id, id);
+      const planned = await db
+        .prepare("SELECT id FROM orders WHERE employee_id=? AND status='planned'")
+        .all(id);
+      const now = Date.now();
+      for (const order of planned) {
+        await db
+          .prepare("INSERT INTO order_status_events VALUES (?,?,'planned','waiting',?,?)")
+          .run(randomUUID(), order.id, req.user.id, now);
+        await db
+          .prepare('DELETE FROM outbox_events WHERE dedup_key=? AND processed_at IS NULL')
+          .run(`order.assigned:${order.id}`);
+      }
+      await db
+        .prepare(
+          `UPDATE orders SET employee_id=NULL, vehicle_id=NULL, trailer_id=NULL,
+           status='waiting', needs_replanning=1, version=version+1 WHERE employee_id=? AND status='planned'`,
+        )
+        .run(id);
+      await db
+        .prepare(
+          `UPDATE orders SET employee_id=NULL, version=version+1,
+           needs_replanning=CASE WHEN status='in_progress' THEN 1 ELSE needs_replanning END WHERE employee_id=?`,
+        )
+        .run(id);
+
+      await db.prepare('DELETE FROM employees WHERE id=?').run(id);
+      await audit(db, req.user, 'drivers.deleted', 'employees', id, null, null, req.correlationId);
+    });
+    res.json({ ok: true });
+  });
   app.get('/api/vehicles/:id/photos/:index', dispatcher, async (req, res) => {
     const row = await db
       .prepare('SELECT photos_json FROM vehicles WHERE id=? AND archived_at IS NULL')
@@ -304,7 +376,7 @@ export function registerFleet(
               await db
                 .prepare(
                   `SELECT r.id FROM reservations r JOIN orders o ON o.id=r.order_id
-                   WHERE r.${key}=? AND ${activeReservation} AND o.employee_id<>?`,
+                   WHERE r.${key}=? AND ${activeReservation} AND (o.employee_id IS NULL OR o.employee_id<>?)`,
                 )
                 .get(id, now, now, driver.id)
             )

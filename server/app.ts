@@ -11,6 +11,7 @@ import { DomainError } from './errors.js';
 import { resolveOrigins } from './origins.js';
 import type { User } from '../shared/types.js';
 import { registerFleet } from './fleet.js';
+import { removeAccount } from './accounts.js';
 z.config(z.locales.cs());
 declare global {
   namespace Express {
@@ -469,16 +470,7 @@ export async function createApp(
       await reauthorize(req, true);
       const old = await accountForChange(id, version);
       if (old.role === 'dispatcher' && old.active) await requireAnotherDispatcher();
-      await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-      // Keep the identity referenced by audit and operational records. The existing role
-      // constraint requires an employee for a driver, so the inert row uses dispatcher.
-      await db
-        .prepare(
-          `UPDATE users SET deleted_at=?,username=?,display_name='Smazaný účet',password_hash='',
-           active=0,role='dispatcher',employee_id=NULL,must_change_password=0,
-           version=version+1,session_version=session_version+1 WHERE id=?`,
-        )
-        .run(Date.now(), `deleted:${id}`, id);
+      await removeAccount(db, id);
       await audit(db, req.user, 'user.deleted', 'user', id, old, null, req.correlationId);
     });
     if (req.user.id === id) setCookie(res, '', 0);

@@ -5,6 +5,7 @@ import {
   FolderLock,
   Leaf,
   LayoutDashboard,
+  Link2,
   LoaderCircle,
   LogOut,
   Menu,
@@ -28,7 +29,7 @@ import { Login } from './pages/Login';
 import { Home } from './pages/Home';
 import { Accounts } from './pages/Accounts';
 import { Profile } from './pages/Profile';
-import { FleetPage } from './pages/Fleet';
+import { AssignmentsPage, FleetPage } from './pages/Fleet';
 function NavItem({
   icon: Icon,
   label,
@@ -184,7 +185,8 @@ export default function App() {
       </div>
     );
   const driver = data.user.role === 'driver';
-  const forbidden = driver && ['users', 'drivers', 'vehicles', 'trailers'].includes(page);
+  const fleetPage = ['drivers', 'vehicles', 'trailers', 'assignments'].includes(page);
+  const forbidden = driver && (fleetPage || page === 'users');
   const titles: Record<Page, string> = {
     overview: 'Úvod',
     users: 'Správa účtů',
@@ -192,12 +194,11 @@ export default function App() {
     drivers: 'Řidiči',
     vehicles: 'Tahače',
     trailers: 'Návěsy',
+    assignments: 'Přiřazování techniky',
     'not-found': 'Stránka nenalezena',
   };
   return (
-    <div
-      className={`app-layout ${['drivers', 'vehicles', 'trailers'].includes(page) ? 'fleet-layout' : ''}`}
-    >
+    <div className={`app-layout ${fleetPage ? 'fleet-layout' : ''}`}>
       {mobile && (
         <button
           className="sidebar-scrim"
@@ -254,6 +255,12 @@ export default function App() {
                 label="Návěsy"
                 selected={page === 'trailers'}
                 onClick={() => navigate('trailers')}
+              />
+              <NavItem
+                icon={Link2}
+                label="Přiřazování techniky"
+                selected={page === 'assignments'}
+                onClick={() => navigate('assignments')}
               />
               <NavItem
                 icon={Settings2}
@@ -346,6 +353,7 @@ export default function App() {
               {(page === 'drivers' || page === 'vehicles' || page === 'trailers') && (
                 <FleetPage key={page} scope={page} refresh={refresh} />
               )}
+              {page === 'assignments' && <AssignmentsPage />}
             </>
           )}
           <footer className="page-footer">

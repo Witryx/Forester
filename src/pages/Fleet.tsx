@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
   Truck,
   Upload,
   UsersRound,
@@ -16,6 +17,7 @@ import {
 import { api, ApiError } from '../api';
 import { Button, Dialog, Field, Message } from '../components/ui';
 import { initials } from '../lib/format';
+import { paths } from '../navigation';
 import type {
   Assignment,
   Availability,
@@ -27,9 +29,9 @@ import type {
 
 export type FleetScope = 'drivers' | 'vehicles' | 'trailers';
 type Item = Driver | FleetVehicle | FleetTrailer;
-type History = Assignment & {
-  first_name: string;
-  last_name: string;
+type History = Omit<Assignment, 'employee_id'> & {
+  first_name: string | null;
+  last_name: string | null;
   plate: string;
   trailer_plate: string | null;
 };
@@ -46,9 +48,9 @@ const labels: Record<Availability, string> = {
   out_of_service: 'Mimo provoz',
 };
 const scopeInfo = {
-  drivers: { title: 'Řidiči', singular: 'řidiče', add: 'Nový řidič', path: '/firma/ridici' },
-  vehicles: { title: 'Tahače', singular: 'tahače', add: 'Nový tahač', path: '/firma/tahace' },
-  trailers: { title: 'Návěsy', singular: 'návěsu', add: 'Nový návěs', path: '/firma/navesy' },
+  drivers: { title: 'Řidiči', singular: 'řidiče', add: 'Nový řidič', path: paths.drivers },
+  vehicles: { title: 'Tahače', singular: 'tahače', add: 'Nový tahač', path: paths.vehicles },
+  trailers: { title: 'Návěsy', singular: 'návěsu', add: 'Nový návěs', path: paths.trailers },
 };
 const kindNames: Record<string, string> = {
   timber: 'Lesní technika',
@@ -69,6 +71,12 @@ const itemName = (item: Item) =>
 const toast = (detail: string) =>
   window.dispatchEvent(new CustomEvent('forester:toast', { detail }));
 const readId = () => window.location.pathname.split('/')[3] || null;
+const assignable = (item: Item) => ['available', 'assigned', 'busy'].includes(item.availability);
+function openFleetDetail(scope: FleetScope, id: string) {
+  window.history.pushState(null, '', `${paths[scope]}/${id}`);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  window.scrollTo({ top: 0 });
+}
 function State({ value }: { value: Availability }) {
   return (
     <span className={`fleet-state state-${value}`}>
@@ -86,35 +94,21 @@ function useDirty(dirty: boolean) {
   }, [dirty]);
 }
 
-export function FleetPage({
-  scope,
-  refresh,
-}: {
-  scope: FleetScope;
-  refresh: () => Promise<unknown>;
-}) {
+function useFleet() {
   const [fleet, setFleet] = useState<Fleet | null>(null);
   const [error, setError] = useState<unknown>();
   const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState(readId);
-  const [detail, setDetail] = useState<ItemDetail | null>(null);
-  const [detailError, setDetailError] = useState<unknown>();
-  const [detailAttempt, setDetailAttempt] = useState(0);
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
-  const [editor, setEditor] = useState<{ item: ItemDetail | null } | null>(null);
-  const [assigning, setAssigning] = useState<{ driver: Driver; fleet: Fleet } | null>(null);
-  const [opening, setOpening] = useState(false);
   const generation = useRef(0);
-  const info = scopeInfo[scope];
   async function load() {
     const current = ++generation.current;
     setLoading(true);
     try {
       const next = await api<Fleet>('/fleet');
-      if (current !== generation.current) return;
-      setFleet(next);
-      setError(null);
+      if (current === generation.current) {
+        setFleet(next);
+        setError(null);
+      }
+      return next;
     } catch (err) {
       if (current === generation.current) setError(err);
     } finally {
@@ -123,16 +117,40 @@ export function FleetPage({
   }
   useEffect(() => {
     load();
-    const pop = () => setSelectedId(readId());
-    window.addEventListener('popstate', pop);
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') load();
     }, 30000);
     return () => {
       generation.current++;
       clearInterval(timer);
-      window.removeEventListener('popstate', pop);
     };
+  }, []);
+  return { fleet, error, setError, loading, load };
+}
+
+export function FleetPage({
+  scope,
+  refresh,
+}: {
+  scope: FleetScope;
+  refresh: () => Promise<unknown>;
+}) {
+  const { fleet, error, setError, loading, load } = useFleet();
+  const [selectedId, setSelectedId] = useState(readId);
+  const [detail, setDetail] = useState<ItemDetail | null>(null);
+  const [detailError, setDetailError] = useState<unknown>();
+  const [detailAttempt, setDetailAttempt] = useState(0);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [editor, setEditor] = useState<{ item: ItemDetail | null } | null>(null);
+  const [assigning, setAssigning] = useState<{ driver: Driver; fleet: Fleet } | null>(null);
+  const [deleting, setDeleting] = useState<Driver | null>(null);
+  const [opening, setOpening] = useState(false);
+  const info = scopeInfo[scope];
+  useEffect(() => {
+    const pop = () => setSelectedId(readId());
+    window.addEventListener('popstate', pop);
+    return () => window.removeEventListener('popstate', pop);
   }, []);
   useEffect(() => {
     let cancelled = false;
@@ -168,8 +186,8 @@ export function FleetPage({
   async function assign(driver: Driver) {
     setOpening(true);
     try {
-      const next = await api<Fleet>('/fleet');
-      setFleet(next);
+      const next = await load();
+      if (!next) return;
       const current = next.drivers.find((item) => item.id === driver.id);
       if (!current) throw new Error('Řidič nebyl nalezen.');
       setAssigning({ driver: current, fleet: next });
@@ -269,9 +287,16 @@ export function FleetPage({
                   <p>{isDriver(detail) ? detail.code : `${detail.manufacturer} ${detail.model}`}</p>
                   <State value={detail.availability} />
                 </div>
-                <Button secondary disabled={opening} onClick={() => edit(detail)}>
-                  <Pencil size={16} /> Upravit
-                </Button>
+                <div className="fleet-identity-actions">
+                  <Button secondary disabled={opening} onClick={() => edit(detail)}>
+                    <Pencil size={16} /> Upravit
+                  </Button>
+                  {isDriver(detail) && (
+                    <Button secondary disabled={opening} onClick={() => setDeleting(detail)}>
+                      <Trash2 size={16} /> Smazat řidiče
+                    </Button>
+                  )}
+                </div>
               </section>
               <div className="fleet-detail-grid">
                 <section className="panel fleet-section">
@@ -335,15 +360,7 @@ export function FleetPage({
                       </button>
                     )}
                   </div>
-                  <Rig
-                    fleet={fleet}
-                    assignment={current || undefined}
-                    onSelect={(nextScope, id) => {
-                      window.history.pushState(null, '', `${scopeInfo[nextScope].path}/${id}`);
-                      window.dispatchEvent(new PopStateEvent('popstate'));
-                      window.scrollTo({ top: 0 });
-                    }}
-                  />
+                  <Rig fleet={fleet} assignment={current || undefined} onSelect={openFleetDetail} />
                   {!ownDriver && (
                     <p className="fleet-note">
                       Techniku přiřadíte v detailu řidiče v části Aktuální souprava.
@@ -379,7 +396,9 @@ export function FleetPage({
                     {detail.history.map((a) => (
                       <div key={a.id}>
                         <strong>
-                          {a.first_name} {a.last_name}
+                          {a.first_name === null
+                            ? 'Smazaný řidič'
+                            : `${a.first_name} ${a.last_name}`}
                         </strong>
                         <span>
                           {a.plate}
@@ -637,7 +656,235 @@ export function FleetPage({
           onSaved={saved}
         />
       )}
+      {deleting && (
+        <DeleteDriver
+          driver={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={async () => {
+            setDeleting(null);
+            if (selectedId === deleting.id) select(null);
+            await saved();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+export function AssignmentsPage() {
+  const { fleet, error, loading, load } = useFleet();
+  const [query, setQuery] = useState('');
+  const [opening, setOpening] = useState(false);
+  const [editor, setEditor] = useState<{ fleet: Fleet; driver?: Driver } | null>(null);
+  const rigs = (fleet?.assignments ?? []).flatMap((assignment) => {
+    const driver = fleet?.drivers.find((item) => item.id === assignment.employee_id);
+    const vehicle = fleet?.vehicles.find((item) => item.id === assignment.vehicle_id);
+    const trailer = fleet?.trailers.find((item) => item.id === assignment.trailer_id);
+    if (!driver || !vehicle) return [];
+    return [{ id: assignment.id, driver, vehicle, trailer }];
+  });
+  const matches = rigs.filter(({ driver, vehicle, trailer }) =>
+    `${itemName(driver)} ${driver.code} ${vehicle.plate} ${trailer?.plate ?? ''}`
+      .toLocaleLowerCase('cs')
+      .includes(query.trim().toLocaleLowerCase('cs')),
+  );
+  const canAssign = fleet?.drivers.some(assignable);
+
+  async function openEditor(driverId?: string) {
+    setOpening(true);
+    try {
+      const current = await load();
+      if (!current) return;
+      const driver = current.drivers.find((item) => item.id === driverId);
+      if (driverId && !driver) return;
+      setEditor({ fleet: current, driver });
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  return (
+    <div className="fleet-screen">
+      <div className="page-heading fleet-heading">
+        <div>
+          <h1>Přiřazování techniky</h1>
+          <p>Přiřaďte řidiči tahač a případně návěs.</p>
+        </div>
+        <Button disabled={!canAssign || opening} onClick={() => openEditor()}>
+          <Plus size={18} /> Přiřadit soupravu
+        </Button>
+      </div>
+      <Message error={error} />
+      {!fleet && loading && <Loading />}
+      {!fleet && !!error && (
+        <Button secondary disabled={loading} onClick={load}>
+          Načíst znovu
+        </Button>
+      )}
+      {fleet && (
+        <section className="panel fleet-assignment-panel" aria-labelledby="assignments-title">
+          <div className="fleet-toolbar">
+            <h2 id="assignments-title">Aktuální soupravy</h2>
+            <label className="search-field">
+              <Search size={17} />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                aria-label="Hledat soupravy"
+                placeholder="Jméno řidiče nebo SPZ…"
+              />
+            </label>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="Obnovit soupravy"
+              title="Obnovit soupravy"
+              disabled={loading}
+              onClick={load}
+            >
+              <RefreshCw size={17} />
+            </button>
+          </div>
+          {matches.length ? (
+            <div className="fleet-assignment-list">
+              <div className="fleet-assignment-header" aria-hidden="true">
+                <span>Řidič</span>
+                <span>Tahač</span>
+                <span>Návěs</span>
+              </div>
+              <ul>
+                {matches.map(({ id, driver, vehicle, trailer }) => (
+                  <li key={id}>
+                    <dl className="fleet-assignment-row">
+                      <div>
+                        <dt>Řidič</dt>
+                        <dd>
+                          <button
+                            className="text-button fleet-name"
+                            onClick={() => openFleetDetail('drivers', driver.id)}
+                          >
+                            {itemName(driver)}
+                          </button>
+                          <small>{driver.code}</small>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Tahač</dt>
+                        <dd>
+                          <button
+                            className="text-button fleet-name"
+                            onClick={() => openFleetDetail('vehicles', vehicle.id)}
+                          >
+                            {vehicle.plate}
+                          </button>
+                          <small>
+                            {vehicle.manufacturer} {vehicle.model}
+                          </small>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Návěs</dt>
+                        <dd>
+                          {trailer ? (
+                            <>
+                              <button
+                                className="text-button fleet-name"
+                                onClick={() => openFleetDetail('trailers', trailer.id)}
+                              >
+                                {trailer.plate}
+                              </button>
+                              <small>
+                                {trailer.manufacturer} {trailer.model}
+                              </small>
+                            </>
+                          ) : (
+                            <span className="muted">Bez návěsu</span>
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+                    <Button secondary disabled={opening} onClick={() => openEditor(driver.id)}>
+                      <Pencil size={16} /> Upravit
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <div className="fleet-empty">
+              <p>
+                {query.trim()
+                  ? 'Hledání neodpovídá žádná souprava.'
+                  : 'Zatím nejsou přiřazené žádné soupravy.'}
+              </p>
+              {!query.trim() && !canAssign && <p>Přiřazení vyžaduje dostupného řidiče.</p>}
+            </div>
+          )}
+        </section>
+      )}
+      {editor && (
+        <AssignmentEditor
+          driver={editor.driver}
+          fleet={editor.fleet}
+          onClose={() => setEditor(null)}
+          onSaved={load}
+        />
+      )}
+    </div>
+  );
+}
+
+function DeleteDriver({
+  driver,
+  onClose,
+  onDeleted,
+}: {
+  driver: Driver;
+  onClose: () => void;
+  onDeleted: () => Promise<unknown>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  async function remove(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/drivers/${driver.id}`, { method: 'DELETE', body: { version: driver.version } });
+      toast('Řidič byl trvale smazán.');
+      await onDeleted();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog
+      title="Trvale smazat řidiče?"
+      description={`${itemName(driver)} · ${driver.code}`}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <form className="fleet-form" onSubmit={remove}>
+        <Message error={error} />
+        <p className="fleet-note">
+          Profil bude trvale smazán. Případný přihlašovací účet se zruší, souprava se uvolní a
+          naplánované přepravy se vrátí k plánování. Technika na probíhající přepravě zůstane
+          rezervovaná.
+        </p>
+        <div className="modal-footer">
+          <Button secondary disabled={busy} onClick={onClose}>
+            Zrušit
+          </Button>
+          <Button type="submit" className="account-delete-confirm" disabled={busy}>
+            {busy ? 'Mazání…' : 'Trvale smazat'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -1021,19 +1268,21 @@ function FleetEditor({
 }
 
 function AssignmentEditor({
-  driver,
+  driver: initialDriver,
   fleet,
   onClose,
   onSaved,
 }: {
-  driver: Driver;
+  driver?: Driver;
   fleet: Fleet;
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: () => Promise<unknown>;
 }) {
-  const current = fleet.assignments.find((a) => a.employee_id === driver.id);
-  const [vehicleId, setVehicleId] = useState(current?.vehicle_id || '');
-  const [trailerId, setTrailerId] = useState(current?.trailer_id || '');
+  const [driverId, setDriverId] = useState(initialDriver?.id ?? '');
+  const driver = fleet.drivers.find((item) => item.id === driverId);
+  const current = fleet.assignments.find((a) => a.employee_id === driverId);
+  const [vehicleId, setVehicleId] = useState(current?.vehicle_id ?? '');
+  const [trailerId, setTrailerId] = useState(current?.trailer_id ?? '');
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
   const dirty =
@@ -1043,13 +1292,14 @@ function AssignmentEditor({
     return (
       item.status !== 'available' ||
       !item.active ||
-      !['available', 'assigned', 'busy'].includes(item.availability) ||
-      fleet.assignments.some((a) => a[key] === item.id && a.employee_id !== driver.id) ||
-      fleet.equipmentReservations.some((r) => r[key] === item.id && r.driver_id !== driver.id)
+      !assignable(item) ||
+      fleet.assignments.some((a) => a[key] === item.id && a.employee_id !== driverId) ||
+      fleet.equipmentReservations.some((r) => r[key] === item.id && r.driver_id !== driverId)
     );
   }
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (!driver || !dirty || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -1077,7 +1327,7 @@ function AssignmentEditor({
   return (
     <Dialog
       title="Přiřadit soupravu"
-      description={`${itemName(driver)} · ${driver.code}`}
+      description={initialDriver ? `${itemName(initialDriver)} · ${initialDriver.code}` : undefined}
       dirty={dirty}
       onClose={() => {
         if (!busy) onClose();
@@ -1086,12 +1336,35 @@ function AssignmentEditor({
       <form className="fleet-form" onSubmit={save}>
         <Message error={error} />
         <fieldset disabled={busy}>
+          {!initialDriver && (
+            <Field label="Řidič">
+              <select
+                value={driverId}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  const assignment = fleet.assignments.find((a) => a.employee_id === id);
+                  setDriverId(id);
+                  setVehicleId(assignment?.vehicle_id ?? '');
+                  setTrailerId(assignment?.trailer_id ?? '');
+                  setError(null);
+                }}
+              >
+                <option value="">Vyberte řidiče</option>
+                {fleet.drivers.filter(assignable).map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {itemName(item)} · {item.code}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field
             label="Tahač"
             hint="Obsazená a nedostupná technika se zobrazuje pro přehled, nelze ji nově vybrat."
           >
             <select
               value={vehicleId}
+              disabled={!driver}
               onChange={(event) => {
                 setVehicleId(event.target.value);
                 if (!event.target.value) setTrailerId('');
@@ -1136,7 +1409,7 @@ function AssignmentEditor({
           >
             Zrušit
           </Button>
-          <Button type="submit" disabled={busy || !dirty}>
+          <Button type="submit" disabled={busy || !driver || !dirty}>
             {busy ? 'Ukládání…' : 'Uložit přiřazení'}
           </Button>
         </div>

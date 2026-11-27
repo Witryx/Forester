@@ -16,11 +16,20 @@ export function openDb(path = process.env.DATABASE_PATH || './data/forester.sqli
     .filter((n) => n.endsWith('.sql'))
     .sort()) {
     if (!db.prepare('SELECT name FROM schema_migrations WHERE name=?').get(name)) {
-      transaction(db, () => {
-        if (db.prepare('SELECT name FROM schema_migrations WHERE name=?').get(name)) return;
-        db.exec(readFileSync(resolve(folder, name), 'utf8'));
-        db.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(name, Date.now());
-      });
+      // SQLite table rebuilds need foreign keys disabled before the transaction starts.
+      const rebuild = name === '005-employee-deletion.sql';
+      if (rebuild) db.exec('PRAGMA foreign_keys=OFF');
+      try {
+        transaction(db, () => {
+          if (db.prepare('SELECT name FROM schema_migrations WHERE name=?').get(name)) return;
+          db.exec(readFileSync(resolve(folder, name), 'utf8'));
+          if (rebuild && db.prepare('PRAGMA foreign_key_check').get())
+            throw new Error(`Foreign key violation after ${name}`);
+          db.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(name, Date.now());
+        });
+      } finally {
+        if (rebuild) db.exec('PRAGMA foreign_keys=ON');
+      }
     }
   }
   return db;

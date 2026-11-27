@@ -111,7 +111,7 @@ test('PostgreSQL: migrace a první účet jsou opakovatelné, audit zůstává n
     assert.equal(Number((await db.prepare('SELECT COUNT(*) AS n FROM users').get())!.n), 1);
     assert.equal(
       Number((await db.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get())!.n),
-      3,
+      4,
     );
     await assert.rejects(
       () => db.prepare("UPDATE audit_events SET action='changed'").run(),
@@ -156,7 +156,7 @@ test('PostgreSQL: cizí users a schema_migrations nezablokují Forester a zůsta
     await migratePostgres(pool);
     assert.equal(await initPostgresDispatcher(db, 'dispecer', 'ProductionTest!2026'), true);
     assert.equal((await db.prepare('SELECT username FROM users').get())!.username, 'dispecer');
-    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get())!.n, 3);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get())!.n, 4);
     assert.deepEqual(await db.prepare('SELECT * FROM public.schema_migrations').all(), [
       { version: 'other-app-001' },
     ]);

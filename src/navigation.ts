@@ -1,4 +1,5 @@
-export type Destination = 'overview' | 'users' | 'profile' | 'drivers' | 'vehicles' | 'trailers';
+export type Destination =
+  'overview' | 'users' | 'profile' | 'drivers' | 'vehicles' | 'trailers' | 'assignments';
 export type Page = Destination | 'not-found';
 export const paths: Record<Destination, string> = {
   overview: '/firma',
@@ -7,6 +8,7 @@ export const paths: Record<Destination, string> = {
   drivers: '/firma/ridici',
   vehicles: '/firma/tahace',
   trailers: '/firma/navesy',
+  assignments: '/firma/prirazovani-techniky',
 };
 export function pageFromPath(): Page {
   return (

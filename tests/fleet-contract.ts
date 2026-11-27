@@ -52,6 +52,154 @@ export const trailerBody = {
 };
 
 export function fleetContract(label: string, fixture: () => Promise<HttpFixture>) {
+  test(`${label}: trvalé smazání řidiče odpojí účet, soupravu a přepravy`, async () => {
+    const f = await fixture();
+    try {
+      const admin = await f.login();
+      const write = (path: string, body: unknown, method = 'POST') =>
+        f.call(path, body, admin.cookie, admin.csrf, method);
+      async function create(path: string, body: unknown) {
+        const response = await write(path, body);
+        assert.equal(response.status, 201, await response.clone().text());
+        return ((await response.json()) as { id: string }).id;
+      }
+      const driverId = await create('/api/drivers', driverBody);
+      const otherDriver = await create('/api/drivers', { ...driverBody, firstName: 'Iva' });
+      const vehicleId = await create('/api/vehicles', vehicleBody);
+      const trailerId = await create('/api/trailers', trailerBody);
+      const accountId = await create('/api/users', {
+        username: 'jana.nova',
+        displayName: 'Jana Nová',
+        role: 'driver',
+        employeeId: driverId,
+        password: 'TemporaryTest!2026',
+      });
+      const driver = await f.login('jana.nova', 'TemporaryTest!2026');
+      const path = `/api/drivers/${driverId}`;
+      const assignment = await write(
+        `${path}/assignment`,
+        { vehicleId, trailerId, version: 1 },
+        'PUT',
+      );
+      assert.equal(assignment.status, 200, await assignment.text());
+      const version = ((await (await f.call(path, undefined, admin.cookie)).json()) as Driver)
+        .version;
+      assert.equal((await f.call(path, { version }, admin.cookie, '', 'DELETE')).status, 403);
+      assert.equal(
+        (await f.call(path, { version }, driver.cookie, driver.csrf, 'DELETE')).status,
+        403,
+      );
+      assert.equal((await write(path, { version: version - 1 }, 'DELETE')).status, 409);
+
+      const now = Date.now();
+      for (const [status, shift] of [
+        ['completed', -2],
+        ['in_progress', -1],
+        ['planned', 1],
+      ] as const) {
+        const start = now + shift * 3600000;
+        const end = start + 3600000;
+        await f.db
+          .prepare(
+            `INSERT INTO orders (id,number,pickup,delivery,starts_at,ends_at,status,employee_id,vehicle_id,trailer_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          )
+          .run(
+            status,
+            status,
+            'Nakládka',
+            'Vykládka',
+            start,
+            end,
+            status,
+            driverId,
+            vehicleId,
+            trailerId,
+          );
+        if (status === 'completed') continue;
+        for (const [key, id] of [
+          ['employee_id', driverId],
+          ['vehicle_id', vehicleId],
+          ['trailer_id', trailerId],
+        ])
+          await f.db
+            .prepare(
+              `INSERT INTO reservations (id,order_id,${key},starts_at,ends_at) VALUES (?,?,?,?,?)`,
+            )
+            .run(`${status}-${key}`, status, id, start, end);
+      }
+      await f.db
+        .prepare(
+          'INSERT INTO fuel_records (id,vehicle_id,event_at,actor_id,employee_id,liters_milli) VALUES (?,?,?,?,?,?)',
+        )
+        .run('fuel', vehicleId, now, accountId, driverId, 5000);
+      await f.db
+        .prepare('INSERT INTO absences VALUES (?,?,?,?,?,?)')
+        .run('absence', driverId, 'off_duty', now + 10000, now + 20000, admin.data.user.id);
+
+      const deleted = await write(path, { version }, 'DELETE');
+      assert.equal(deleted.status, 200, await deleted.text());
+      assert.equal(
+        await f.db.prepare('SELECT id FROM employees WHERE id=?').get(driverId),
+        undefined,
+      );
+      assert.equal((await f.call(path, undefined, admin.cookie)).status, 404);
+      assert.equal((await write(path, { version }, 'DELETE')).status, 404);
+      assert.equal((await f.call('/api/bootstrap', undefined, driver.cookie)).status, 401);
+      const users = (await (await f.call('/api/users', undefined, admin.cookie)).json()) as {
+        id: string;
+      }[];
+      assert.ok(!users.some((item) => item.id === accountId));
+      assert.equal(
+        (await f.db.prepare('SELECT employee_id FROM fuel_records WHERE id=?').get('fuel'))
+          ?.employee_id,
+        null,
+      );
+      assert.equal(
+        await f.db.prepare('SELECT id FROM absences WHERE id=?').get('absence'),
+        undefined,
+      );
+      const fleet = (await (await f.call('/api/fleet', undefined, admin.cookie)).json()) as Fleet;
+      assert.equal(fleet.assignments.length, 0);
+      assert.equal(fleet.equipmentReservations.length, 2);
+      assert.ok(fleet.equipmentReservations.every((reservation) => reservation.driver_id === null));
+      assert.equal(fleet.vehicles[0].availability, 'busy');
+      assert.equal(fleet.trailers[0].availability, 'busy');
+      assert.equal(
+        (
+          await write(
+            `/api/drivers/${otherDriver}/assignment`,
+            { vehicleId, trailerId, version: 1 },
+            'PUT',
+          )
+        ).status,
+        409,
+      );
+      const completed = await f.db.prepare('SELECT * FROM orders WHERE id=?').get('completed');
+      assert.equal(completed?.status, 'completed');
+      assert.equal(completed?.employee_id, null);
+      assert.equal(completed?.vehicle_id, vehicleId);
+      const planned = await f.db.prepare('SELECT * FROM orders WHERE id=?').get('planned');
+      assert.equal(planned?.status, 'waiting');
+      assert.equal(planned?.needs_replanning, 1);
+      assert.equal(planned?.vehicle_id, null);
+      const running = await f.db.prepare('SELECT * FROM orders WHERE id=?').get('in_progress');
+      assert.equal(running?.status, 'in_progress');
+      assert.equal(running?.employee_id, null);
+      assert.equal(running?.needs_replanning, 1);
+      const detail = (await (
+        await f.call(`/api/vehicles/${vehicleId}`, undefined, admin.cookie)
+      ).json()) as {
+        history: { first_name: string | null; ends_at: number | null }[];
+      };
+      assert.equal(detail.history.length, 1);
+      assert.equal(detail.history[0].first_name, null);
+      assert.ok(detail.history[0].ends_at);
+    } finally {
+      await f.close();
+    }
+  });
+
   test(`${label}: správa řidičů a techniky, validace, verze a audit`, async () => {
     const f = await fixture();
     try {

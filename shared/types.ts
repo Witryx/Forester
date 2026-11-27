@@ -119,7 +119,7 @@ export interface Fleet {
   equipmentReservations: {
     vehicle_id: string | null;
     trailer_id: string | null;
-    driver_id: string;
+    driver_id: string | null;
   }[];
   fetchedAt: number;
 }

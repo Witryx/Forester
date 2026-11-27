@@ -101,6 +101,61 @@
   font-size: 12px;
   gap: 12px;
 }
+.fleet-assignment-panel {
+  --assignment-columns: repeat(3, minmax(0, 1fr)) 112px;
+  --assignment-gap: 16px;
+}
+.fleet-assignment-panel h2 {
+  font-size: 17px;
+  margin-right: auto;
+}
+.fleet-assignment-header,
+.fleet-assignment-list li {
+  display: grid;
+  grid-template-columns: var(--assignment-columns);
+  gap: var(--assignment-gap);
+  padding: 12px 20px;
+}
+.fleet-assignment-header {
+  color: var(--fleet-muted);
+  font-size: 13px;
+}
+.fleet-assignment-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.fleet-assignment-list li {
+  align-items: center;
+  border-top: 1px solid var(--border);
+}
+.fleet-assignment-row {
+  grid-column: span 3;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--assignment-gap);
+  align-items: baseline;
+  margin: 0;
+}
+.fleet-assignment-row dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.fleet-assignment-row small {
+  display: block;
+  font-size: 13px;
+}
+.fleet-assignment-row dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.fleet-assignment-list li > .btn-secondary {
+  justify-self: end;
+}
 .fleet-driver-header,
 .fleet-driver-row {
   display: grid;
@@ -284,8 +339,9 @@
 .fleet-photo-button img {
   display: block;
   width: 100%;
-  height: 170px;
-  object-fit: cover;
+  height: 240px;
+  object-fit: contain;
+  background: var(--page);
 }
 .fleet-empty {
   display: flex;
@@ -326,14 +382,18 @@
   color: var(--fleet-muted);
   margin: 4px 0 10px;
 }
-.fleet-identity > .btn-secondary {
+.fleet-identity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-left: auto;
 }
 .fleet-detail-thumb {
   width: 100px;
   height: 80px;
   border-radius: 6px;
-  object-fit: cover;
+  object-fit: contain;
+  background: var(--page);
 }
 .fleet-detail-grid {
   display: grid;
@@ -432,7 +492,8 @@
   width: 100%;
   height: 200px;
   display: block;
-  object-fit: cover;
+  object-fit: contain;
+  background: var(--page);
   border-radius: 6px;
 }
 .fleet-form {
@@ -484,7 +545,8 @@
   display: block;
   width: 100%;
   height: 90px;
-  object-fit: cover;
+  object-fit: contain;
+  background: var(--page);
   border-radius: 6px;
 }
 .fleet-photo-previews button {
@@ -636,6 +698,36 @@
   .fleet-toolbar > .icon-button {
     order: 1;
   }
+  .fleet-assignment-panel h2 {
+    flex-basis: 100%;
+  }
+  .fleet-assignment-header {
+    display: none;
+  }
+  .fleet-assignment-list li {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+    gap: 12px;
+  }
+  .fleet-assignment-row {
+    grid-column: auto;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .fleet-assignment-row > div {
+    display: grid;
+    grid-template-columns: 62px minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+  }
+  .fleet-assignment-row dt {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    color: var(--fleet-muted);
+    font-size: 13px;
+  }
   .fleet-filter {
     order: 2;
     width: 100%;
@@ -694,7 +786,7 @@
   .fleet-identity h2 {
     font-size: 21px;
   }
-  .fleet-identity > .btn-secondary {
+  .fleet-identity-actions {
     margin-left: 0;
   }
   .fleet-detail-thumb {
