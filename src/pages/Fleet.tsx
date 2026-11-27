@@ -406,7 +406,7 @@ export function FleetPage({
               )}
               <section className="panel fleet-section">
                 <h2>Historie přiřazení</h2>
-                <p className="fleet-note">Posledních 20 přiřazení · čas v Praze</p>
+                <p className="fleet-note">Posledních 20 přiřazení</p>
                 {detail.history.length ? (
                   <div className="fleet-history">
                     {detail.history.map((a) => (
