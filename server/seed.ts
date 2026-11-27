@@ -45,14 +45,9 @@ export async function seedDemo(db: Db) {
         'INSERT INTO trailers (id,plate,manufacturer,model,capacity_kg) VALUES (?,?,?,?,26000)',
       ).run(id, plate, make, model);
     for (let i = 1; i <= 3; i++)
-      db.prepare('INSERT INTO default_assignments VALUES (?,?,?,?,?,?,NULL)').run(
-        `assignment-${i}`,
-        `driver-${i}`,
-        `vehicle-${i}`,
-        `trailer-${i}`,
-        26000,
-        Date.now(),
-      );
+      db.prepare(
+        'INSERT INTO default_assignments (id,employee_id,vehicle_id,trailer_id,approved_capacity_kg,starts_at) VALUES (?,?,?,?,?,?)',
+      ).run(`assignment-${i}`, `driver-${i}`, `vehicle-${i}`, `trailer-${i}`, 26000, Date.now());
     db.prepare("INSERT INTO settings VALUES ('demo','true')").run();
     audit(db, null, 'demo.initialized', 'system', 'demo', null, {
       users: 2,

@@ -105,7 +105,7 @@ export interface FleetTrailer extends Trailer {
 }
 export interface Assignment {
   id: string;
-  employee_id: string;
+  employee_id: string | null;
   vehicle_id: string;
   trailer_id: string | null;
   starts_at: number;

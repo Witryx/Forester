@@ -29,13 +29,15 @@ import type {
 
 export type FleetScope = 'drivers' | 'vehicles' | 'trailers';
 type Item = Driver | FleetVehicle | FleetTrailer;
-type History = Omit<Assignment, 'employee_id'> & {
+type History = Assignment & {
+  driver_deleted: number;
   first_name: string | null;
   last_name: string | null;
   plate: string;
   trailer_plate: string | null;
 };
 type ItemDetail = Item & { photos?: string[]; history: History[] };
+type AssignmentContext = { fleet: Fleet; driver?: Driver; vehicle?: FleetVehicle };
 const labels: Record<Availability, string> = {
   available: 'K dispozici',
   assigned: 'Přiřazeno',
@@ -143,7 +145,7 @@ export function FleetPage({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [editor, setEditor] = useState<{ item: ItemDetail | null } | null>(null);
-  const [assigning, setAssigning] = useState<{ driver: Driver; fleet: Fleet } | null>(null);
+  const [assigning, setAssigning] = useState<AssignmentContext | null>(null);
   const [deleting, setDeleting] = useState<Driver | null>(null);
   const [opening, setOpening] = useState(false);
   const info = scopeInfo[scope];
@@ -183,14 +185,22 @@ export function FleetPage({
       setOpening(false);
     }
   }
-  async function assign(driver: Driver) {
+  async function assign(target: Driver | FleetVehicle) {
     setOpening(true);
     try {
       const next = await load();
       if (!next) return;
-      const current = next.drivers.find((item) => item.id === driver.id);
-      if (!current) throw new Error('Řidič nebyl nalezen.');
-      setAssigning({ driver: current, fleet: next });
+      if (isDriver(target)) {
+        const driver = next.drivers.find((item) => item.id === target.id);
+        if (!driver) throw new Error('Řidič nebyl nalezen.');
+        setAssigning({ driver, fleet: next });
+      } else {
+        const vehicle = next.vehicles.find((item) => item.id === target.id);
+        if (!vehicle) throw new Error('Tahač nebyl nalezen.');
+        const rig = next.assignments.find((item) => item.vehicle_id === vehicle.id);
+        const driver = next.drivers.find((item) => item.id === rig?.employee_id);
+        setAssigning(driver ? { driver, fleet: next } : { vehicle, fleet: next });
+      }
     } catch (err) {
       setError(err);
     } finally {
@@ -229,6 +239,12 @@ export function FleetPage({
   const ownDriver =
     detail &&
     (isDriver(detail) ? detail : fleet?.drivers.find((d) => d.id === current?.employee_id));
+  const assignmentTarget =
+    ownDriver ||
+    fleet?.vehicles.find(
+      (vehicle) =>
+        vehicle.id === (current?.vehicle_id ?? (scope === 'vehicles' ? detail?.id : undefined)),
+    );
   return (
     <div className="fleet-screen">
       <div className="page-heading fleet-heading">
@@ -350,20 +366,20 @@ export function FleetPage({
                 <section className="panel fleet-section">
                   <div className="fleet-section-heading">
                     <h2>Aktuální souprava</h2>
-                    {ownDriver && (
+                    {assignmentTarget && (
                       <button
                         disabled={opening}
                         className="text-button"
-                        onClick={() => assign(ownDriver)}
+                        onClick={() => assign(assignmentTarget)}
                       >
-                        <Link2 size={15} /> Změnit
+                        <Link2 size={15} /> {current || ownDriver ? 'Změnit' : 'Přiřadit'}
                       </button>
                     )}
                   </div>
                   <Rig fleet={fleet} assignment={current || undefined} onSelect={openFleetDetail} />
-                  {!ownDriver && (
+                  {!assignmentTarget && (
                     <p className="fleet-note">
-                      Techniku přiřadíte v detailu řidiče v části Aktuální souprava.
+                      Návěs můžete připojit v části Přiřazování techniky.
                     </p>
                   )}
                 </section>
@@ -396,9 +412,11 @@ export function FleetPage({
                     {detail.history.map((a) => (
                       <div key={a.id}>
                         <strong>
-                          {a.first_name === null
-                            ? 'Smazaný řidič'
-                            : `${a.first_name} ${a.last_name}`}
+                          {a.first_name !== null
+                            ? `${a.first_name} ${a.last_name}`
+                            : a.driver_deleted
+                              ? 'Smazaný řidič'
+                              : 'Bez řidiče'}
                         </strong>
                         <span>
                           {a.plate}
@@ -613,7 +631,9 @@ export function FleetPage({
                       </dl>
                       <div className="fleet-card-owner">
                         <span className="muted">Řidič</span>
-                        <strong>{owner ? itemName(owner) : 'Bez přiřazení'}</strong>
+                        <strong>
+                          {owner ? itemName(owner) : a ? 'Bez řidiče' : 'Bez přiřazení'}
+                        </strong>
                       </div>
                       <div className="fleet-card-actions">
                         <button className="text-button" onClick={() => select(item.id)}>
@@ -651,6 +671,7 @@ export function FleetPage({
       {assigning && (
         <AssignmentEditor
           driver={assigning.driver}
+          vehicle={assigning.vehicle}
           fleet={assigning.fleet}
           onClose={() => setAssigning(null)}
           onSaved={saved}
@@ -675,29 +696,31 @@ export function AssignmentsPage() {
   const { fleet, error, loading, load } = useFleet();
   const [query, setQuery] = useState('');
   const [opening, setOpening] = useState(false);
-  const [editor, setEditor] = useState<{ fleet: Fleet; driver?: Driver } | null>(null);
+  const [editor, setEditor] = useState<AssignmentContext | null>(null);
   const rigs = (fleet?.assignments ?? []).flatMap((assignment) => {
     const driver = fleet?.drivers.find((item) => item.id === assignment.employee_id);
     const vehicle = fleet?.vehicles.find((item) => item.id === assignment.vehicle_id);
     const trailer = fleet?.trailers.find((item) => item.id === assignment.trailer_id);
-    if (!driver || !vehicle) return [];
+    if (!vehicle) return [];
     return [{ id: assignment.id, driver, vehicle, trailer }];
   });
   const matches = rigs.filter(({ driver, vehicle, trailer }) =>
-    `${itemName(driver)} ${driver.code} ${vehicle.plate} ${trailer?.plate ?? ''}`
+    `${driver ? `${itemName(driver)} ${driver.code}` : 'Bez řidiče'} ${vehicle.plate} ${trailer?.plate ?? ''}`
       .toLocaleLowerCase('cs')
       .includes(query.trim().toLocaleLowerCase('cs')),
   );
-  const canAssign = fleet?.drivers.some(assignable);
+  const canAssign = fleet?.vehicles.some(assignable);
 
-  async function openEditor(driverId?: string) {
+  async function openEditor(vehicleId?: string) {
     setOpening(true);
     try {
       const current = await load();
       if (!current) return;
-      const driver = current.drivers.find((item) => item.id === driverId);
-      if (driverId && !driver) return;
-      setEditor({ fleet: current, driver });
+      const vehicle = current.vehicles.find((item) => item.id === vehicleId);
+      if (vehicleId && !vehicle) return;
+      const rig = current.assignments.find((item) => item.vehicle_id === vehicleId);
+      const driver = current.drivers.find((item) => item.id === rig?.employee_id);
+      setEditor(driver ? { fleet: current, driver } : { fleet: current, vehicle });
     } finally {
       setOpening(false);
     }
@@ -708,7 +731,7 @@ export function AssignmentsPage() {
       <div className="page-heading fleet-heading">
         <div>
           <h1>Přiřazování techniky</h1>
-          <p>Přiřaďte řidiči tahač a případně návěs.</p>
+          <p>Spojte tahač s návěsem nebo přiřaďte techniku řidiči.</p>
         </div>
         <Button disabled={!canAssign || opening} onClick={() => openEditor()}>
           <Plus size={18} /> Přiřadit soupravu
@@ -760,13 +783,19 @@ export function AssignmentsPage() {
                       <div>
                         <dt>Řidič</dt>
                         <dd>
-                          <button
-                            className="text-button fleet-name"
-                            onClick={() => openFleetDetail('drivers', driver.id)}
-                          >
-                            {itemName(driver)}
-                          </button>
-                          <small>{driver.code}</small>
+                          {driver ? (
+                            <>
+                              <button
+                                className="text-button fleet-name"
+                                onClick={() => openFleetDetail('drivers', driver.id)}
+                              >
+                                {itemName(driver)}
+                              </button>
+                              <small>{driver.code}</small>
+                            </>
+                          ) : (
+                            <span className="muted">Bez řidiče</span>
+                          )}
                         </dd>
                       </div>
                       <div>
@@ -804,7 +833,7 @@ export function AssignmentsPage() {
                         </dd>
                       </div>
                     </dl>
-                    <Button secondary disabled={opening} onClick={() => openEditor(driver.id)}>
+                    <Button secondary disabled={opening} onClick={() => openEditor(vehicle.id)}>
                       <Pencil size={16} /> Upravit
                     </Button>
                   </li>
@@ -818,7 +847,7 @@ export function AssignmentsPage() {
                   ? 'Hledání neodpovídá žádná souprava.'
                   : 'Zatím nejsou přiřazené žádné soupravy.'}
               </p>
-              {!query.trim() && !canAssign && <p>Přiřazení vyžaduje dostupného řidiče.</p>}
+              {!query.trim() && !canAssign && <p>Přiřazení vyžaduje dostupný tahač.</p>}
             </div>
           )}
         </section>
@@ -826,6 +855,7 @@ export function AssignmentsPage() {
       {editor && (
         <AssignmentEditor
           driver={editor.driver}
+          vehicle={editor.vehicle}
           fleet={editor.fleet}
           onClose={() => setEditor(null)}
           onSaved={load}
@@ -934,7 +964,7 @@ function Rig({
                 <State value={item.availability} />
               </>
             ) : (
-              <strong>Bez návěsu</strong>
+              <strong>{scope === 'drivers' ? 'Bez řidiče' : 'Bez návěsu'}</strong>
             )}
           </div>
         ))}
@@ -1269,50 +1299,78 @@ function FleetEditor({
 
 function AssignmentEditor({
   driver: initialDriver,
+  vehicle: initialVehicle,
   fleet,
   onClose,
   onSaved,
 }: {
   driver?: Driver;
+  vehicle?: FleetVehicle;
   fleet: Fleet;
   onClose: () => void;
   onSaved: () => Promise<unknown>;
 }) {
+  const initial = fleet.assignments.find((a) =>
+    initialVehicle ? a.vehicle_id === initialVehicle.id : a.employee_id === initialDriver?.id,
+  );
   const [driverId, setDriverId] = useState(initialDriver?.id ?? '');
+  const [vehicleId, setVehicleId] = useState(initialVehicle?.id ?? initial?.vehicle_id ?? '');
+  const [trailerId, setTrailerId] = useState(initial?.trailer_id ?? '');
   const driver = fleet.drivers.find((item) => item.id === driverId);
-  const current = fleet.assignments.find((a) => a.employee_id === driverId);
-  const [vehicleId, setVehicleId] = useState(current?.vehicle_id ?? '');
-  const [trailerId, setTrailerId] = useState(current?.trailer_id ?? '');
+  const vehicle = fleet.vehicles.find((item) => item.id === vehicleId);
+  const trailer = fleet.trailers.find((item) => item.id === trailerId);
+  const driverAssignment = fleet.assignments.find((a) => a.employee_id === driverId);
+  const pair = fleet.assignments.find((a) => a.vehicle_id === vehicleId && a.employee_id === null);
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
-  const dirty =
-    vehicleId !== (current?.vehicle_id || '') || trailerId !== (current?.trailer_id || '');
+  const dirty = driver
+    ? vehicleId !== (driverAssignment?.vehicle_id ?? '') ||
+      trailerId !== (driverAssignment?.trailer_id ?? '')
+    : trailerId !== (pair?.trailer_id ?? '');
   useDirty(dirty);
   function unavailable(item: FleetVehicle | FleetTrailer, key: 'vehicle_id' | 'trailer_id') {
     return (
-      item.status !== 'available' ||
-      !item.active ||
       !assignable(item) ||
-      fleet.assignments.some((a) => a[key] === item.id && a.employee_id !== driverId) ||
+      fleet.assignments.some(
+        (a) =>
+          a[key] === item.id &&
+          (a.employee_id === null
+            ? key === 'trailer_id' && a.vehicle_id !== vehicleId
+            : a.employee_id !== driverId),
+      ) ||
       fleet.equipmentReservations.some((r) => r[key] === item.id && r.driver_id !== driverId)
     );
   }
+  const savingRig = vehicle && (driver || trailer);
+  const canSave =
+    dirty &&
+    (driver || (vehicle && (pair || trailer))) &&
+    (!savingRig ||
+      (!unavailable(vehicle, 'vehicle_id') && (!trailer || !unavailable(trailer, 'trailer_id'))));
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!driver || !dirty || busy) return;
+    if (!canSave || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api(`/drivers/${driver.id}/assignment`, {
-        method: 'PUT',
-        body: {
-          vehicleId: vehicleId || null,
-          trailerId: (vehicleId && trailerId) || null,
-          version: driver.version,
-        },
-      });
+      if (driver) {
+        await api(`/drivers/${driver.id}/assignment`, {
+          method: 'PUT',
+          body: {
+            vehicleId: vehicle?.id ?? null,
+            trailerId: vehicle && trailer ? trailer.id : null,
+            version: driver.version,
+            vehicleVersion: vehicle?.version,
+          },
+        });
+      } else if (vehicle) {
+        await api(`/vehicles/${vehicle.id}/assignment`, {
+          method: 'PUT',
+          body: { trailerId: trailer?.id ?? null, version: vehicle.version },
+        });
+      }
       onClose();
-      toast(vehicleId ? 'Souprava je přiřazená.' : 'Přiřazení je ukončené.');
+      toast(savingRig ? 'Souprava je přiřazená.' : 'Přiřazení je ukončené.');
       await onSaved();
     } catch (err) {
       setError(
@@ -1337,24 +1395,34 @@ function AssignmentEditor({
         <Message error={error} />
         <fieldset disabled={busy}>
           {!initialDriver && (
-            <Field label="Řidič">
+            <Field label="Řidič (volitelný)">
               <select
                 value={driverId}
                 onChange={(event) => {
                   const id = event.target.value;
-                  const assignment = fleet.assignments.find((a) => a.employee_id === id);
                   setDriverId(id);
-                  setVehicleId(assignment?.vehicle_id ?? '');
-                  setTrailerId(assignment?.trailer_id ?? '');
+                  if (!initialVehicle) {
+                    const assignment = fleet.assignments.find((a) => a.employee_id === id);
+                    if (assignment || driverAssignment) {
+                      setVehicleId(assignment?.vehicle_id ?? '');
+                      setTrailerId(assignment?.trailer_id ?? '');
+                    }
+                  }
                   setError(null);
                 }}
               >
-                <option value="">Vyberte řidiče</option>
-                {fleet.drivers.filter(assignable).map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {itemName(item)} · {item.code}
-                  </option>
-                ))}
+                <option value="">Bez řidiče</option>
+                {fleet.drivers.filter(assignable).map((item) => {
+                  const occupied = Boolean(
+                    initialVehicle && fleet.assignments.some((a) => a.employee_id === item.id),
+                  );
+                  return (
+                    <option key={item.id} value={item.id} disabled={occupied}>
+                      {itemName(item)} · {item.code}
+                      {occupied ? ' · Má soupravu' : ''}
+                    </option>
+                  );
+                })}
               </select>
             </Field>
           )}
@@ -1364,13 +1432,21 @@ function AssignmentEditor({
           >
             <select
               value={vehicleId}
-              disabled={!driver}
+              disabled={!!initialVehicle}
               onChange={(event) => {
-                setVehicleId(event.target.value);
-                if (!event.target.value) setTrailerId('');
+                const id = event.target.value;
+                const assignment = fleet.assignments.find(
+                  (a) =>
+                    a.vehicle_id === id && (a.employee_id === null || a.employee_id === driverId),
+                );
+                setVehicleId(id);
+                if (assignment) setTrailerId(assignment.trailer_id ?? '');
+                else if (!id || pair?.trailer_id === trailerId) setTrailerId('');
               }}
             >
-              <option value="">Bez tahače – ukončit přiřazení</option>
+              <option value="">
+                {driverAssignment ? 'Bez tahače – ukončit přiřazení' : 'Vyberte tahač'}
+              </option>
               {fleet.vehicles.map((item) => (
                 <option key={item.id} value={item.id} disabled={unavailable(item, 'vehicle_id')}>
                   {item.plate} · {item.manufacturer} {item.model}
@@ -1385,7 +1461,9 @@ function AssignmentEditor({
               disabled={!vehicleId}
               onChange={(event) => setTrailerId(event.target.value)}
             >
-              <option value="">Bez návěsu</option>
+              <option value="">
+                {driver ? 'Bez návěsu' : pair ? 'Bez návěsu – rozpojit soupravu' : 'Vyberte návěs'}
+              </option>
               {fleet.trailers.map((item) => (
                 <option key={item.id} value={item.id} disabled={unavailable(item, 'trailer_id')}>
                   {item.plate} · {item.manufacturer} {item.model}
@@ -1409,7 +1487,7 @@ function AssignmentEditor({
           >
             Zrušit
           </Button>
-          <Button type="submit" disabled={busy || !driver || !dirty}>
+          <Button type="submit" disabled={busy || !canSave}>
             {busy ? 'Ukládání…' : 'Uložit přiřazení'}
           </Button>
         </div>

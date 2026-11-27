@@ -349,6 +349,7 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
       let fleet = (await (await f.call('/api/fleet', undefined, a.cookie)).json()) as Fleet;
       assert.equal(fleet.assignments.length, 1);
       const owner = fleet.assignments[0].employee_id;
+      assert.ok(owner);
       const other = owner === first ? second : first;
       const ownerVersion = fleet.drivers.find((d) => d.id === owner)!.version;
       assert.equal(fleet.vehicles[0].availability, 'assigned');
@@ -401,6 +402,98 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
         200,
       );
       assert.equal((await assign(owner, vehicle, trailer, inactive.version + 1)).status, 422);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test(`${label}: soupravu lze spojit a rozpojit bez řidiče a později přidat řidiče`, async () => {
+    const f = await fixture();
+    try {
+      const admin = await f.login();
+      const write = (path: string, body: unknown, method = 'POST') =>
+        f.call(path, body, admin.cookie, admin.csrf, method);
+      const read = async () =>
+        (await (await f.call('/api/fleet', undefined, admin.cookie)).json()) as Fleet;
+      async function create(path: string, body: unknown) {
+        const response = await write(path, body);
+        assert.equal(response.status, 201, await response.clone().text());
+        return ((await response.json()) as { id: string }).id;
+      }
+      const tractor = await create('/api/vehicles', vehicleBody);
+      const otherTractor = await create('/api/vehicles', {
+        ...vehicleBody,
+        plate: '5AB 6789',
+        vin: null,
+      });
+      const trailer = await create('/api/trailers', trailerBody);
+      const pair = (vehicle: string, trailerId: string | null, version: number) =>
+        write(`/api/vehicles/${vehicle}/assignment`, { version, trailerId }, 'PUT');
+      assert.equal(
+        (
+          await f.call(
+            `/api/vehicles/${tractor}/assignment`,
+            { version: 1, trailerId: trailer },
+            admin.cookie,
+            '',
+            'PUT',
+          )
+        ).status,
+        403,
+      );
+      const created = await pair(tractor, trailer, 1);
+      assert.equal(created.status, 200, await created.text());
+      let fleet = await read();
+      assert.equal(fleet.drivers.length, 0);
+      assert.equal(fleet.assignments.length, 1);
+      assert.deepEqual(
+        [
+          fleet.assignments[0].employee_id,
+          fleet.assignments[0].vehicle_id,
+          fleet.assignments[0].trailer_id,
+        ],
+        [null, tractor, trailer],
+      );
+      assert.equal(fleet.vehicles.find((item) => item.id === tractor)?.availability, 'assigned');
+      assert.equal(fleet.trailers[0].availability, 'assigned');
+      assert.equal((await pair(otherTractor, trailer, 1)).status, 409);
+      assert.equal((await pair(tractor, null, 1)).status, 409);
+
+      const currentTractorVersion = () =>
+        fleet.vehicles.find((item) => item.id === tractor)!.version;
+      assert.equal((await pair(tractor, null, currentTractorVersion())).status, 200);
+      fleet = await read();
+      assert.equal(fleet.assignments.length, 0);
+      assert.equal(fleet.trailers[0].availability, 'available');
+      assert.equal((await pair(tractor, trailer, currentTractorVersion())).status, 200);
+      const employee = await create('/api/drivers', driverBody);
+      const assign = (vehicleId: string, vehicleVersion: number) =>
+        write(
+          `/api/drivers/${employee}/assignment`,
+          { vehicleId, trailerId: trailer, version: 1, vehicleVersion },
+          'PUT',
+        );
+      assert.equal((await assign(otherTractor, 1)).status, 409);
+      assert.equal((await assign(tractor, currentTractorVersion())).status, 409);
+      fleet = await read();
+      const assigned = await assign(tractor, currentTractorVersion());
+      assert.equal(assigned.status, 200, await assigned.text());
+      fleet = await read();
+      assert.equal(fleet.assignments.length, 1);
+      assert.equal(fleet.assignments[0].employee_id, employee);
+      assert.equal(fleet.assignments[0].trailer_id, trailer);
+      assert.equal((await pair(tractor, null, currentTractorVersion())).status, 409);
+      const detail = (await (
+        await f.call(`/api/vehicles/${tractor}`, undefined, admin.cookie)
+      ).json()) as {
+        history: { employee_id: string | null; ends_at: number | null; driver_deleted: number }[];
+      };
+      assert.equal(detail.history.length, 3);
+      assert.ok(
+        detail.history
+          .filter((row) => row.employee_id === null)
+          .every((row) => row.ends_at && row.driver_deleted === 0),
+      );
     } finally {
       await f.close();
     }
