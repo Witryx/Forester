@@ -4,13 +4,15 @@ import { z } from 'zod';
 import { audit, type Store, type Row } from './store.js';
 import { DomainError } from './errors.js';
 import { removeAccount } from './accounts.js';
-import type { Availability, Fleet } from '../shared/types.js';
+import type { Availability, DriverRig, Fleet } from '../shared/types.js';
 
 const name = z.string().trim().min(1).max(80);
 const note = z.string().trim().max(2000).default('');
 const version = z.number().int().positive();
 const positive = z.number().int().positive().max(200000).nullable();
 const activeReservation = "r.starts_at<=? AND (r.ends_at>? OR o.status='in_progress')";
+const currentAssignment =
+  'a.driver_deleted=0 AND a.starts_at<=? AND (a.ends_at IS NULL OR a.ends_at>?)';
 type AssignmentKey = 'employee_id' | 'vehicle_id' | 'trailer_id';
 const assignmentResource = z.string().min(1).nullable();
 const driverInput = z.object({
@@ -84,6 +86,38 @@ async function nextCode(db: Store) {
   return `ZAM-${String(highest + 1).padStart(3, '0')}`;
 }
 
+export async function getDriverRig(db: Store, employeeId: string): Promise<DriverRig | null> {
+  const now = Date.now();
+  const row = await db
+    .prepare(
+      `SELECT v.plate AS vehicle_plate,v.manufacturer AS vehicle_manufacturer,v.model AS vehicle_model,
+            t.plate AS trailer_plate,t.manufacturer AS trailer_manufacturer,t.model AS trailer_model
+     FROM default_assignments a
+     JOIN employees e ON e.id=a.employee_id AND e.active=1 AND e.archived_at IS NULL
+     JOIN vehicles v ON v.id=a.vehicle_id AND v.archived_at IS NULL
+     LEFT JOIN trailers t ON t.id=a.trailer_id AND t.archived_at IS NULL
+     WHERE a.employee_id=? AND ${currentAssignment}
+     ORDER BY a.starts_at DESC LIMIT 1`,
+    )
+    .get(employeeId, now, now);
+  if (!row) return null;
+  return {
+    vehicle: {
+      plate: String(row.vehicle_plate),
+      manufacturer: String(row.vehicle_manufacturer),
+      model: String(row.vehicle_model),
+    },
+    trailer:
+      row.trailer_plate === null
+        ? null
+        : {
+            plate: String(row.trailer_plate),
+            manufacturer: String(row.trailer_manufacturer),
+            model: String(row.trailer_model),
+          },
+  };
+}
+
 export async function getFleet(db: Store): Promise<Fleet> {
   // Read one consistent snapshot, including assignments and the availability at this instant.
   const now = Date.now();
@@ -97,9 +131,7 @@ export async function getFleet(db: Store): Promise<Fleet> {
     .prepare('SELECT * FROM trailers WHERE archived_at IS NULL ORDER BY plate')
     .all();
   const assignments = await db
-    .prepare(
-      'SELECT * FROM default_assignments WHERE driver_deleted=0 AND starts_at<=? AND (ends_at IS NULL OR ends_at>?)',
-    )
+    .prepare(`SELECT a.* FROM default_assignments a WHERE ${currentAssignment}`)
     .all(now, now);
   const absences = await db
     .prepare('SELECT * FROM absences WHERE starts_at<=? AND ends_at>?')

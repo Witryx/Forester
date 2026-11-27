@@ -324,7 +324,7 @@ test('Selhání auditu vrátí i obchodní změnu', async () => {
     db.close();
   }
 });
-test('Říjnový řidič dostane pouze údaje účtu a nemá správu uživatelů', async () => {
+test('Řidič dostane svou soupravu a nemá správu uživatelů', async () => {
   const f = await httpFixture();
   try {
     const d = await f.login('ridic');
@@ -339,10 +339,24 @@ test('Říjnový řidič dostane pouze údaje účtu a nemá správu uživatelů
     assert.deepEqual(Object.keys(d.data).sort(), [
       'csrfToken',
       'demo',
+      'driverRig',
       'employees',
       'fetchedAt',
       'user',
     ]);
+    const read = await (
+      await f.call('/api/bootstrap?employeeId=driver-2', undefined, d.cookie)
+    ).json();
+    assert.deepEqual(read.driverRig, {
+      vehicle: { plate: '3J5 4821', manufacturer: 'Scania', model: 'R 540' },
+      trailer: { plate: '7J0 1862', manufacturer: 'DOLL', model: 'Logo 21' },
+    });
+    const now = Date.now();
+    f.db
+      .prepare("UPDATE default_assignments SET starts_at=?,ends_at=? WHERE employee_id='driver-1'")
+      .run(now - 1000, now - 1);
+    const ended = await (await f.call('/api/bootstrap', undefined, d.cookie)).json();
+    assert.equal(ended.driverRig, null);
   } finally {
     await f.close();
   }

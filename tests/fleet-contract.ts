@@ -680,6 +680,9 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
         200,
       );
       const d = await f.login('jana.nova', 'PersonalTest!2026');
+      const driverBootstrap = async () =>
+        await (await f.call('/api/bootstrap', undefined, d.cookie)).json();
+      assert.equal((await driverBootstrap()).driverRig, null);
       for (const path of [
         '/api/fleet',
         '/api/drivers',
@@ -734,6 +737,14 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
         ).status,
         200,
       );
+      assert.deepEqual((await driverBootstrap()).driverRig, {
+        vehicle: {
+          plate: vehicleBody.plate,
+          manufacturer: vehicleBody.manufacturer,
+          model: vehicleBody.model,
+        },
+        trailer: null,
+      });
       fleet = (await (await f.call('/api/fleet', undefined, a.cookie)).json()) as Fleet;
       assert.equal(
         (

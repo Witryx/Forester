@@ -198,7 +198,9 @@ export default function App() {
     'not-found': 'Stránka nenalezena',
   };
   return (
-    <div className={`app-layout ${fleetPage ? 'fleet-layout' : ''}`}>
+    <div
+      className={`app-layout ${fleetPage || (driver && page === 'overview') ? 'fleet-layout' : ''}`}
+    >
       {mobile && (
         <button
           className="sidebar-scrim"
@@ -346,7 +348,7 @@ export default function App() {
           ) : (
             <>
               {page === 'overview' && (
-                <Home user={data.user} onAccounts={() => navigate('users')} />
+                <Home user={data.user} rig={data.driverRig} onAccounts={() => navigate('users')} />
               )}
               {page === 'users' && <Accounts data={data} refresh={refresh} />}
               {page === 'profile' && <Profile user={data.user} onChanged={passwordChanged} />}

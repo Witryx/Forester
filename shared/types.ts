@@ -32,6 +32,11 @@ export interface Trailer {
   model: string;
   active: number;
 }
+type RigEquipment = Pick<Vehicle, 'plate' | 'manufacturer' | 'model'>;
+export interface DriverRig {
+  vehicle: RigEquipment;
+  trailer: RigEquipment | null;
+}
 export interface Order {
   id: string;
   number: string;
@@ -69,6 +74,7 @@ export interface Bootstrap {
   csrfToken: string;
   demo: boolean;
   employees: Employee[];
+  driverRig: DriverRig | null;
   fetchedAt: number;
 }
 

@@ -10,7 +10,7 @@ import { hashPassword, verifyPassword, randomToken, tokenHash } from './security
 import { DomainError } from './errors.js';
 import { resolveOrigins } from './origins.js';
 import type { User } from '../shared/types.js';
-import { registerFleet } from './fleet.js';
+import { getDriverRig, registerFleet } from './fleet.js';
 import { removeAccount } from './accounts.js';
 z.config(z.locales.cs());
 declare global {
@@ -319,6 +319,10 @@ export async function createApp(
       csrfToken: req.csrfToken,
       demo: !!(await db.prepare("SELECT key FROM settings WHERE key='demo'").get()),
       employees,
+      driverRig:
+        req.user.role === 'driver' && req.user.employee_id && !req.user.must_change_password
+          ? await getDriverRig(db, req.user.employee_id)
+          : null,
       fetchedAt: Date.now(),
     });
   });
