@@ -32,7 +32,7 @@ export interface Trailer {
   model: string;
   active: number;
 }
-type RigEquipment = Pick<Vehicle, 'plate' | 'manufacturer' | 'model'>;
+type RigEquipment = Pick<Vehicle, 'id' | 'plate' | 'manufacturer' | 'model'>;
 export interface DriverRig {
   vehicle: RigEquipment;
   trailer: RigEquipment | null;

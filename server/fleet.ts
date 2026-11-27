@@ -14,6 +14,7 @@ const activeReservation = "r.starts_at<=? AND (r.ends_at>? OR o.status='in_progr
 const currentAssignment =
   'a.driver_deleted=0 AND a.starts_at<=? AND (a.ends_at IS NULL OR a.ends_at>?)';
 type AssignmentKey = 'employee_id' | 'vehicle_id' | 'trailer_id';
+type FleetRoute = 'drivers' | 'vehicles' | 'trailers';
 const assignmentResource = z.string().min(1).nullable();
 const driverInput = z.object({
   firstName: name,
@@ -90,8 +91,8 @@ export async function getDriverRig(db: Store, employeeId: string): Promise<Drive
   const now = Date.now();
   const row = await db
     .prepare(
-      `SELECT v.plate AS vehicle_plate,v.manufacturer AS vehicle_manufacturer,v.model AS vehicle_model,
-            t.plate AS trailer_plate,t.manufacturer AS trailer_manufacturer,t.model AS trailer_model
+      `SELECT v.id AS vehicle_id,v.plate AS vehicle_plate,v.manufacturer AS vehicle_manufacturer,v.model AS vehicle_model,
+            t.id AS trailer_id,t.plate AS trailer_plate,t.manufacturer AS trailer_manufacturer,t.model AS trailer_model
      FROM default_assignments a
      JOIN employees e ON e.id=a.employee_id AND e.active=1 AND e.archived_at IS NULL
      JOIN vehicles v ON v.id=a.vehicle_id AND v.archived_at IS NULL
@@ -103,14 +104,16 @@ export async function getDriverRig(db: Store, employeeId: string): Promise<Drive
   if (!row) return null;
   return {
     vehicle: {
+      id: String(row.vehicle_id),
       plate: String(row.vehicle_plate),
       manufacturer: String(row.vehicle_manufacturer),
       model: String(row.vehicle_model),
     },
     trailer:
-      row.trailer_plate === null
+      row.trailer_id === null
         ? null
         : {
+            id: String(row.trailer_id),
             plate: String(row.trailer_plate),
             manufacturer: String(row.trailer_manufacturer),
             model: String(row.trailer_model),
@@ -118,18 +121,20 @@ export async function getDriverRig(db: Store, employeeId: string): Promise<Drive
   };
 }
 
-export async function getFleet(db: Store): Promise<Fleet> {
+export async function getFleet(
+  db: Store,
+  selected?: { table: 'employees' | 'vehicles' | 'trailers'; id: string },
+): Promise<Fleet> {
   // Read one consistent snapshot, including assignments and the availability at this instant.
   const now = Date.now();
-  const drivers = await db
-    .prepare('SELECT * FROM employees WHERE archived_at IS NULL ORDER BY last_name,first_name')
-    .all();
-  const vehicles = await db
-    .prepare('SELECT * FROM vehicles WHERE archived_at IS NULL ORDER BY plate')
-    .all();
-  const trailers = await db
-    .prepare('SELECT * FROM trailers WHERE archived_at IS NULL ORDER BY plate')
-    .all();
+  async function records(table: 'employees' | 'vehicles' | 'trailers', order: string) {
+    const sql = `SELECT * FROM ${table} WHERE archived_at IS NULL`;
+    if (!selected) return db.prepare(`${sql} ORDER BY ${order}`).all();
+    return selected.table === table ? db.prepare(`${sql} AND id=?`).all(selected.id) : [];
+  }
+  const drivers = await records('employees', 'last_name,first_name');
+  const vehicles = await records('vehicles', 'plate');
+  const trailers = await records('trailers', 'plate');
   const assignments = await db
     .prepare(`SELECT a.* FROM default_assignments a WHERE ${currentAssignment}`)
     .all(now, now);
@@ -177,6 +182,16 @@ export function registerFleet(
   dispatcher: RequestHandler,
   reauthorize: (req: Request, admin?: boolean) => Promise<void>,
 ) {
+  async function requireItemAccess(req: Request, route: FleetRoute, id: string) {
+    if (req.user.role === 'dispatcher') return;
+    if (route === 'drivers') throw new DomainError(403, 'Tato část je dostupná pouze dispečerovi.');
+    await reauthorize(req);
+    const rig = req.user.employee_id && (await getDriverRig(db, req.user.employee_id));
+    const equipment = rig && (route === 'vehicles' ? rig.vehicle : rig.trailer);
+    if (!equipment || equipment.id !== id)
+      throw new DomainError(403, 'Přístup máte k technice ze své aktuální soupravy.');
+  }
+
   const snapshot = () => db.transaction(() => getFleet(db));
   app.get('/api/fleet', dispatcher, async (_req, res) => res.json(await snapshot()));
   app.get('/api/drivers', dispatcher, async (_req, res) => res.json((await snapshot()).drivers));
@@ -187,26 +202,30 @@ export function registerFleet(
     ['vehicles', 'vehicles', 'vehicle_id'],
     ['trailers', 'trailers', 'trailer_id'],
   ] as const) {
-    app.get(`/api/${route}/:id`, dispatcher, async (req, res) => {
+    app.get(`/api/${route}/:id`, async (req, res) => {
+      const id = String(req.params.id);
       const result = await db.transaction(async () => {
-        const fleet = await getFleet(db);
-        const row = fleet[route].find((item) => item.id === req.params.id);
+        await requireItemAccess(req, route, id);
+        const fleet = await getFleet(db, { table, id });
+        const row = fleet[route].find((item) => item.id === id);
         if (!row) throw new DomainError(404, 'Záznam nebyl nalezen.');
-        const history = await db
-          .prepare(
-            `SELECT a.*,e.first_name,e.last_name,v.plate,t.plate AS trailer_plate
-          FROM default_assignments a LEFT JOIN employees e ON e.id=a.employee_id
-          JOIN vehicles v ON v.id=a.vehicle_id LEFT JOIN trailers t ON t.id=a.trailer_id
-          WHERE a.${key}=? ORDER BY a.starts_at DESC LIMIT 20`,
-          )
-          .all(req.params.id);
+        const history =
+          req.user.role === 'dispatcher'
+            ? await db
+                .prepare(
+                  `SELECT a.*,e.first_name,e.last_name,v.plate,t.plate AS trailer_plate
+               FROM default_assignments a LEFT JOIN employees e ON e.id=a.employee_id
+               JOIN vehicles v ON v.id=a.vehicle_id LEFT JOIN trailers t ON t.id=a.trailer_id
+               WHERE a.${key}=? ORDER BY a.starts_at DESC LIMIT 20`,
+                )
+                .all(id)
+            : [];
         const photos =
           table === 'vehicles'
             ? JSON.parse(
                 String(
-                  (await db
-                    .prepare('SELECT photos_json FROM vehicles WHERE id=?')
-                    .get(req.params.id))!.photos_json,
+                  (await db.prepare('SELECT photos_json FROM vehicles WHERE id=?').get(id))!
+                    .photos_json,
                 ),
               )
             : undefined;
@@ -226,21 +245,25 @@ export function registerFleet(
       });
       res.status(201).json({ id });
     });
-    app.patch(`/api/${route}/:id`, dispatcher, async (req, res) => {
-      const input = (
-        route === 'drivers' ? driverInput : route === 'vehicles' ? vehicleInput : equipmentInput
-      ).parse(req.body);
-      const expected = version.parse(req.body.version);
+    app.patch(`/api/${route}/:id`, async (req, res) => {
+      const id = String(req.params.id);
       await db.transaction(async () => {
-        await reauthorize(req, true);
+        if (req.user.role === 'dispatcher') await reauthorize(req, true);
+        await requireItemAccess(req, route, id);
+        const input = (
+          route === 'drivers' ? driverInput : route === 'vehicles' ? vehicleInput : equipmentInput
+        ).parse(req.body);
+        const expected = version.parse(req.body.version);
+        if (req.user.role === 'driver' && input.status === 'inactive')
+          throw new DomainError(403, 'Vyřazení techniky z evidence provádí dispečer.');
         const old = await db
           .prepare(`SELECT * FROM ${table} WHERE id=? AND archived_at IS NULL`)
-          .get(req.params.id);
+          .get(id);
         if (!old) throw new DomainError(404, 'Záznam nebyl nalezen.');
         if (old.version !== expected)
           throw new DomainError(
             409,
-            'Záznam mezitím změnil jiný dispečer. Zavřete formulář a načtěte aktuální stav.',
+            'Záznam se mezitím změnil. Zavřete formulář a načtěte aktuální stav.',
           );
         await write(table, String(old.id), input, true);
         if (input.status === 'inactive') {
@@ -336,10 +359,17 @@ export function registerFleet(
     });
     res.json({ ok: true });
   });
-  app.get('/api/vehicles/:id/photos/:index', dispatcher, async (req, res) => {
-    const row = await db
-      .prepare('SELECT photos_json FROM vehicles WHERE id=? AND archived_at IS NULL')
-      .get(req.params.id);
+  app.get('/api/vehicles/:id/photos/:index', async (req, res) => {
+    const id = String(req.params.id);
+    const readPhoto = () =>
+      db.prepare('SELECT photos_json FROM vehicles WHERE id=? AND archived_at IS NULL').get(id);
+    const row =
+      req.user.role === 'dispatcher'
+        ? await readPhoto()
+        : await db.transaction(async () => {
+            await requireItemAccess(req, 'vehicles', id);
+            return readPhoto();
+          });
     const index = /^\d$/.test(String(req.params.index)) ? Number(req.params.index) : -1;
     const data = row ? (JSON.parse(String(row.photos_json)) as string[])[index] : undefined;
     if (!data) throw new DomainError(404, 'Fotografie nebyla nalezena.');

@@ -50,6 +50,8 @@ export const trailerBody = {
   status: 'available',
   note: '',
 };
+const png =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 
 export function fleetContract(label: string, fixture: () => Promise<HttpFixture>) {
   test(`${label}: trvalé smazání řidiče odpojí účet, soupravu a přepravy`, async () => {
@@ -584,8 +586,6 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
     const f = await fixture();
     try {
       const a = await f.login();
-      const png =
-        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
       const created = await f.call(
         '/api/vehicles',
         { ...vehicleBody, photos: [png] },
@@ -638,6 +638,151 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
         200,
       );
       assert.equal((await f.call(`/api/vehicles/${id}/photos/0`, undefined, a.cookie)).status, 404);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test(`${label}: řidič čte a upravuje jen techniku ze své aktuální soupravy`, async () => {
+    const f = await fixture();
+    try {
+      const admin = await f.login();
+      const adminRequest = (path: string, body?: unknown, method?: string) =>
+        f.call(path, body, admin.cookie, admin.csrf, method);
+      async function create(path: string, body: unknown) {
+        const response = await adminRequest(path, body);
+        assert.equal(response.status, 201, await response.clone().text());
+        return ((await response.json()) as { id: string }).id;
+      }
+      const employee = await create('/api/drivers', driverBody);
+      const vehicleId = await create('/api/vehicles', { ...vehicleBody, photos: [png] });
+      const trailerId = await create('/api/trailers', trailerBody);
+      const otherVehicle = await create('/api/vehicles', {
+        ...vehicleBody,
+        plate: '8XR 9800',
+        vin: null,
+        photos: [png],
+      });
+      const otherTrailer = await create('/api/trailers', { ...trailerBody, plate: '5XP 3240' });
+      const accountId = await create('/api/users', {
+        username: 'jana.nova',
+        displayName: 'Jana Nová',
+        role: 'driver',
+        employeeId: employee,
+        password: 'TemporaryTest!2026',
+      });
+      assert.equal(
+        (
+          await adminRequest(
+            `/api/drivers/${employee}/assignment`,
+            { vehicleId, trailerId, version: 1 },
+            'PUT',
+          )
+        ).status,
+        200,
+      );
+      const temporary = await f.login('jana.nova', 'TemporaryTest!2026');
+      const changed = await f.call(
+        '/api/auth/password',
+        { currentPassword: 'TemporaryTest!2026', newPassword: 'PersonalTest!2026' },
+        temporary.cookie,
+        temporary.csrf,
+      );
+      assert.equal(changed.status, 200, await changed.text());
+      const driver = await f.login('jana.nova', 'PersonalTest!2026');
+      const request = (path: string, body?: unknown) =>
+        f.call(path, body, driver.cookie, driver.csrf, body === undefined ? 'GET' : 'PATCH');
+      const truck = `/api/vehicles/${vehicleId}`;
+      const trailer = `/api/trailers/${trailerId}`;
+      const vehicleResponse = await request(truck);
+      const trailerResponse = await request(trailer);
+      assert.equal(vehicleResponse.status, 200);
+      assert.equal(trailerResponse.status, 200);
+      const vehicle = (await vehicleResponse.json()) as FleetVehicle & { history: unknown[] };
+      const ownTrailer = (await trailerResponse.json()) as { version: number; history: unknown[] };
+      assert.deepEqual(vehicle.history, []);
+      assert.deepEqual(ownTrailer.history, []);
+      assert.equal((await request(`${truck}/photos/0`)).status, 200);
+      assert.equal((await request(`/api/vehicles/${otherVehicle}/photos/0`)).status, 403);
+      assert.equal((await request(`/api/vehicles/${otherVehicle}`)).status, 403);
+      assert.equal((await request(`/api/trailers/${otherTrailer}`)).status, 403);
+      assert.equal(
+        (await request(`/api/vehicles/${otherVehicle}`, { ...vehicleBody, version: 1 })).status,
+        403,
+      );
+      assert.equal(
+        (await request(`/api/trailers/${otherTrailer}`, { ...trailerBody, version: 1 })).status,
+        403,
+      );
+      assert.equal(
+        (await request(truck, { ...vehicleBody, version: vehicle.version, status: 'inactive' }))
+          .status,
+        403,
+      );
+      assert.equal(
+        (
+          await f.call(
+            trailer,
+            { ...trailerBody, version: ownTrailer.version },
+            driver.cookie,
+            '',
+            'PATCH',
+          )
+        ).status,
+        403,
+      );
+
+      const truckChanges = {
+        ...vehicleBody,
+        odometerKm: 151000,
+        note: 'Kontrola provedena',
+        photos: [png],
+        version: vehicle.version,
+      };
+      const saved = await request(truck, truckChanges);
+      assert.equal(saved.status, 200, await saved.text());
+      assert.equal((await request(truck, truckChanges)).status, 409);
+      assert.equal(
+        (
+          await request(trailer, {
+            ...trailerBody,
+            note: 'Vyměněné osvětlení',
+            version: ownTrailer.version,
+          })
+        ).status,
+        200,
+      );
+      const updatedTruck = (await (await adminRequest(truck)).json()) as FleetVehicle;
+      assert.equal(updatedTruck.odometer_km, 151000);
+      assert.equal((await (await adminRequest(trailer)).json()).note, 'Vyměněné osvětlení');
+      assert.equal(
+        (
+          await f.db
+            .prepare(
+              "SELECT actor_id FROM audit_events WHERE entity_id=? AND action='vehicles.updated'",
+            )
+            .get(vehicleId)
+        )?.actor_id,
+        accountId,
+      );
+
+      const { version } = (await (await adminRequest(`/api/drivers/${employee}`)).json()) as Driver;
+      assert.equal(
+        (
+          await adminRequest(
+            `/api/drivers/${employee}/assignment`,
+            { vehicleId: null, trailerId: null, version },
+            'PUT',
+          )
+        ).status,
+        200,
+      );
+      assert.equal((await request(truck)).status, 403);
+      assert.equal((await request(`${truck}/photos/0`)).status, 403);
+      assert.equal(
+        (await request(trailer, { ...trailerBody, version: ownTrailer.version + 1 })).status,
+        403,
+      );
     } finally {
       await f.close();
     }
@@ -739,6 +884,7 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
       );
       assert.deepEqual((await driverBootstrap()).driverRig, {
         vehicle: {
+          id: vehicleId,
           plate: vehicleBody.plate,
           manufacturer: vehicleBody.manufacturer,
           model: vehicleBody.model,

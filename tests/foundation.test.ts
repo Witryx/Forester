@@ -348,8 +348,8 @@ test('Řidič dostane svou soupravu a nemá správu uživatelů', async () => {
       await f.call('/api/bootstrap?employeeId=driver-2', undefined, d.cookie)
     ).json();
     assert.deepEqual(read.driverRig, {
-      vehicle: { plate: '3J5 4821', manufacturer: 'Scania', model: 'R 540' },
-      trailer: { plate: '7J0 1862', manufacturer: 'DOLL', model: 'Logo 21' },
+      vehicle: { id: 'vehicle-1', plate: '3J5 4821', manufacturer: 'Scania', model: 'R 540' },
+      trailer: { id: 'trailer-1', plate: '7J0 1862', manufacturer: 'DOLL', model: 'Logo 21' },
     });
     const now = Date.now();
     f.db

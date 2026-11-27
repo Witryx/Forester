@@ -1492,31 +1492,42 @@ svg {
   font-size: 17px;
   margin-bottom: 16px;
 }
-.home-rig dl {
+.home-rig-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 16px;
-  margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 12px;
 }
-.home-rig dt,
-.home-rig dd,
-.home-rig p {
+.home-rig p,
+.home-rig-card {
   font-size: 14px;
 }
-.home-rig dt {
-  font-weight: 600;
-}
-.home-rig dd {
-  margin: 4px 0 0;
+.home-rig-card {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 12px 38px 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
-.home-rig dd strong {
-  display: block;
+.home-rig-card:hover[href],
+.home-rig-card:focus-visible {
+  background: var(--green-soft);
+}
+.home-rig-card strong {
   font-size: 19px;
 }
-.home-rig dd span {
-  display: block;
-  margin-top: 3px;
+.home-rig-label {
+  font-weight: 600;
+}
+.home-rig-card svg {
+  position: absolute;
+  right: 12px;
+  top: 13px;
+  color: var(--green);
 }
 .profile-summary {
   display: flex;

@@ -2,6 +2,34 @@ import { ArrowRight, ShieldCheck } from 'lucide-react';
 import type { DriverRig, User } from '../../shared/types';
 import { initials } from '../lib/format';
 import { Button } from '../components/ui';
+import { fleetDetailPath, openFleetDetail } from '../navigation';
+
+function RigCard({
+  scope,
+  equipment,
+}: {
+  scope: 'vehicles' | 'trailers';
+  equipment: DriverRig['vehicle'];
+}) {
+  return (
+    <a
+      className="home-rig-card"
+      href={fleetDetailPath(scope, equipment.id)}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        openFleetDetail(scope, equipment.id);
+      }}
+    >
+      <span className="home-rig-label">{scope === 'vehicles' ? 'Tahač' : 'Návěs'}</span>
+      <strong>{equipment.plate}</strong>
+      <span>
+        {equipment.manufacturer} {equipment.model}
+      </span>
+      <ArrowRight size={16} aria-hidden="true" />
+    </a>
+  );
+}
 
 export function Home({
   user,
@@ -27,32 +55,17 @@ export function Home({
           <section className="panel home-panel-content home-rig" aria-labelledby="home-rig-title">
             <h2 id="home-rig-title">Moje souprava</h2>
             {rig ? (
-              <dl>
-                <div>
-                  <dt>Tahač</dt>
-                  <dd>
-                    <strong>{rig.vehicle.plate}</strong>
-                    <span>
-                      {rig.vehicle.manufacturer} {rig.vehicle.model}
-                    </span>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Návěs</dt>
-                  <dd>
-                    {rig.trailer ? (
-                      <>
-                        <strong>{rig.trailer.plate}</strong>
-                        <span>
-                          {rig.trailer.manufacturer} {rig.trailer.model}
-                        </span>
-                      </>
-                    ) : (
-                      'Bez návěsu'
-                    )}
-                  </dd>
-                </div>
-              </dl>
+              <div className="home-rig-cards">
+                <RigCard scope="vehicles" equipment={rig.vehicle} />
+                {rig.trailer ? (
+                  <RigCard scope="trailers" equipment={rig.trailer} />
+                ) : (
+                  <div className="home-rig-card">
+                    <span className="home-rig-label">Návěs</span>
+                    <span>Bez návěsu</span>
+                  </div>
+                )}
+              </div>
             ) : (
               <p>Dispečer vám zatím nepřiřadil tahač.</p>
             )}

@@ -17,7 +17,7 @@ import {
 import { api, ApiError } from '../api';
 import { Button, Dialog, Field, Message } from '../components/ui';
 import { initials } from '../lib/format';
-import { paths } from '../navigation';
+import { openFleetDetail, paths } from '../navigation';
 import type {
   Assignment,
   Availability,
@@ -74,11 +74,6 @@ const toast = (detail: string) =>
   window.dispatchEvent(new CustomEvent('forester:toast', { detail }));
 const readId = () => window.location.pathname.split('/')[3] || null;
 const assignable = (item: Item) => ['available', 'assigned', 'busy'].includes(item.availability);
-function openFleetDetail(scope: FleetScope, id: string) {
-  window.history.pushState(null, '', `${paths[scope]}/${id}`);
-  window.dispatchEvent(new PopStateEvent('popstate'));
-  window.scrollTo({ top: 0 });
-}
 function State({ value }: { value: Availability }) {
   return (
     <span className={`fleet-state state-${value}`}>
@@ -96,7 +91,7 @@ function useDirty(dirty: boolean) {
   }, [dirty]);
 }
 
-function useFleet() {
+function useFleet(enabled = true) {
   const [fleet, setFleet] = useState<Fleet | null>(null);
   const [error, setError] = useState<unknown>();
   const [loading, setLoading] = useState(true);
@@ -118,6 +113,7 @@ function useFleet() {
     }
   }
   useEffect(() => {
+    if (!enabled) return;
     load();
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') load();
@@ -126,18 +122,24 @@ function useFleet() {
       generation.current++;
       clearInterval(timer);
     };
-  }, []);
+  }, [enabled]);
   return { fleet, error, setError, loading, load };
 }
 
 export function FleetPage({
   scope,
   refresh,
+  driverView,
+  refreshedAt,
+  onOverview,
 }: {
   scope: FleetScope;
   refresh: () => Promise<unknown>;
+  driverView: boolean;
+  refreshedAt?: number;
+  onOverview: () => void;
 }) {
-  const { fleet, error, setError, loading, load } = useFleet();
+  const { fleet, error, setError, loading, load } = useFleet(!driverView);
   const [selectedId, setSelectedId] = useState(readId);
   const [detail, setDetail] = useState<ItemDetail | null>(null);
   const [detailError, setDetailError] = useState<unknown>();
@@ -169,7 +171,7 @@ export function FleetPage({
     return () => {
       cancelled = true;
     };
-  }, [selectedId, fleet?.fetchedAt, scope, detailAttempt]);
+  }, [selectedId, fleet?.fetchedAt, scope, detailAttempt, refreshedAt]);
   function select(id: string | null) {
     window.history.pushState(null, '', info.path + (id ? `/${id}` : ''));
     setSelectedId(id);
@@ -208,7 +210,8 @@ export function FleetPage({
     }
   }
   async function saved() {
-    await load();
+    if (driverView) setDetailAttempt((attempt) => attempt + 1);
+    else await load();
     await refresh();
   }
   const rows = fleet?.[scope] || [];
@@ -245,15 +248,25 @@ export function FleetPage({
       (vehicle) =>
         vehicle.id === (current?.vehicle_id ?? (scope === 'vehicles' ? detail?.id : undefined)),
     );
+  if (driverView && !selectedId)
+    return (
+      <div className="empty-state">
+        <h1>Moje souprava</h1>
+        <p>Detail svého tahače nebo návěsu otevřete z úvodní stránky.</p>
+        <Button onClick={onOverview}>Zpět na úvod</Button>
+      </div>
+    );
   return (
     <div className="fleet-screen">
       <div className="page-heading fleet-heading">
         <div>
           <h1>{selectedId ? `Detail ${info.singular}` : info.title}</h1>
           <p>
-            {scope === 'drivers'
-              ? 'Kontakty, dostupnost a soupravy vašeho týmu.'
-              : 'Technické údaje, provozní stav a aktuální přiřazení.'}
+            {driverView
+              ? 'Technické údaje a provozní stav vaší techniky.'
+              : scope === 'drivers'
+                ? 'Kontakty, dostupnost a soupravy vašeho týmu.'
+                : 'Technické údaje, provozní stav a aktuální přiřazení.'}
           </p>
         </div>
         {!selectedId && (
@@ -266,23 +279,32 @@ export function FleetPage({
       <Message error={error} />
       {selectedId ? (
         <>
-          <button className="text-button fleet-back" onClick={() => select(null)}>
+          <button
+            className="text-button fleet-back"
+            onClick={driverView ? onOverview : () => select(null)}
+          >
             <ArrowLeft size={16} /> Zpět na{' '}
-            {scope === 'drivers' ? 'řidiče' : scope === 'vehicles' ? 'tahače' : 'návěsy'}
+            {driverView
+              ? 'úvod'
+              : scope === 'drivers'
+                ? 'řidiče'
+                : scope === 'vehicles'
+                  ? 'tahače'
+                  : 'návěsy'}
           </button>
           <Message error={detailError} />
-          {detailError || (!fleet && error) ? (
+          {detailError || (!driverView && !fleet && error) ? (
             <Button
               secondary
-              disabled={!fleet && loading}
+              disabled={!driverView && !fleet && loading}
               onClick={() => {
-                if (!fleet) void load();
+                if (!driverView && !fleet) void load();
                 else setDetailAttempt((attempt) => attempt + 1);
               }}
             >
               Načíst znovu
             </Button>
-          ) : !detail || detail.id !== selectedId || !fleet ? (
+          ) : !detail || detail.id !== selectedId || (!driverView && !fleet) ? (
             <Loading />
           ) : (
             <>
@@ -314,7 +336,7 @@ export function FleetPage({
                   )}
                 </div>
               </section>
-              <div className="fleet-detail-grid">
+              <div className={fleet ? 'fleet-detail-grid' : undefined}>
                 <section className="panel fleet-section">
                   <h2>{isDriver(detail) ? 'Kontaktní údaje' : 'Technické údaje'}</h2>
                   <dl className="fleet-facts">
@@ -363,26 +385,32 @@ export function FleetPage({
                   <h3>Poznámka</h3>
                   <p className="fleet-note">{detail.note || 'Bez poznámky.'}</p>
                 </section>
-                <section className="panel fleet-section">
-                  <div className="fleet-section-heading">
-                    <h2>Aktuální souprava</h2>
-                    {assignmentTarget && (
-                      <button
-                        disabled={opening}
-                        className="text-button"
-                        onClick={() => assign(assignmentTarget)}
-                      >
-                        <Link2 size={15} /> {current || ownDriver ? 'Změnit' : 'Přiřadit'}
-                      </button>
+                {fleet && (
+                  <section className="panel fleet-section">
+                    <div className="fleet-section-heading">
+                      <h2>Aktuální souprava</h2>
+                      {assignmentTarget && (
+                        <button
+                          disabled={opening}
+                          className="text-button"
+                          onClick={() => assign(assignmentTarget)}
+                        >
+                          <Link2 size={15} /> {current || ownDriver ? 'Změnit' : 'Přiřadit'}
+                        </button>
+                      )}
+                    </div>
+                    <Rig
+                      fleet={fleet}
+                      assignment={current || undefined}
+                      onSelect={openFleetDetail}
+                    />
+                    {!assignmentTarget && (
+                      <p className="fleet-note">
+                        Návěs můžete připojit v části Přiřazování techniky.
+                      </p>
                     )}
-                  </div>
-                  <Rig fleet={fleet} assignment={current || undefined} onSelect={openFleetDetail} />
-                  {!assignmentTarget && (
-                    <p className="fleet-note">
-                      Návěs můžete připojit v části Přiřazování techniky.
-                    </p>
-                  )}
-                </section>
+                  </section>
+                )}
               </div>
               {'photos' in detail && !!detail.photos?.length && (
                 <section className="panel fleet-section">
@@ -404,34 +432,36 @@ export function FleetPage({
                   </div>
                 </section>
               )}
-              <section className="panel fleet-section">
-                <h2>Historie přiřazení</h2>
-                <p className="fleet-note">Posledních 20 přiřazení</p>
-                {detail.history.length ? (
-                  <div className="fleet-history">
-                    {detail.history.map((a) => (
-                      <div key={a.id}>
-                        <strong>
-                          {a.first_name !== null
-                            ? `${a.first_name} ${a.last_name}`
-                            : a.driver_deleted
-                              ? 'Smazaný řidič'
-                              : 'Bez řidiče'}
-                        </strong>
-                        <span>
-                          {a.plate}
-                          {a.trailer_plate && ` / ${a.trailer_plate}`}
-                        </span>
-                        <small>
-                          {date(a.starts_at)} → {a.ends_at ? date(a.ends_at) : 'Dosud'}
-                        </small>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="fleet-note">Zatím žádná přiřazení.</p>
-                )}
-              </section>
+              {!driverView && (
+                <section className="panel fleet-section">
+                  <h2>Historie přiřazení</h2>
+                  <p className="fleet-note">Posledních 20 přiřazení</p>
+                  {detail.history.length ? (
+                    <div className="fleet-history">
+                      {detail.history.map((a) => (
+                        <div key={a.id}>
+                          <strong>
+                            {a.first_name !== null
+                              ? `${a.first_name} ${a.last_name}`
+                              : a.driver_deleted
+                                ? 'Smazaný řidič'
+                                : 'Bez řidiče'}
+                          </strong>
+                          <span>
+                            {a.plate}
+                            {a.trailer_plate && ` / ${a.trailer_plate}`}
+                          </span>
+                          <small>
+                            {date(a.starts_at)} → {a.ends_at ? date(a.ends_at) : 'Dosud'}
+                          </small>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="fleet-note">Zatím žádná přiřazení.</p>
+                  )}
+                </section>
+              )}
             </>
           )}
         </>
@@ -664,6 +694,7 @@ export function FleetPage({
         <FleetEditor
           scope={scope}
           item={editor.item}
+          driverView={driverView}
           onClose={() => setEditor(null)}
           onSaved={saved}
         />
@@ -977,11 +1008,13 @@ function Rig({
 function FleetEditor({
   scope,
   item,
+  driverView,
   onClose,
   onSaved,
 }: {
   scope: FleetScope;
   item: ItemDetail | null;
+  driverView: boolean;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -1214,15 +1247,17 @@ function FleetEditor({
               {(scope === 'drivers'
                 ? ['available', 'vacation', 'sick', 'off_duty', 'inactive']
                 : ['available', 'service', 'out_of_service', 'inactive']
-              ).map((state) => (
-                <option key={state} value={state}>
-                  {state === 'available'
-                    ? scope === 'drivers'
-                      ? 'Aktivní'
-                      : 'Provozuschopné'
-                    : labels[state as Availability]}
-                </option>
-              ))}
+              )
+                .filter((state) => !driverView || state !== 'inactive')
+                .map((state) => (
+                  <option key={state} value={state}>
+                    {state === 'available'
+                      ? scope === 'drivers'
+                        ? 'Aktivní'
+                        : 'Provozuschopné'
+                      : labels[state as Availability]}
+                  </option>
+                ))}
             </select>
           </Field>
           <Field label="Poznámka">
@@ -1234,7 +1269,7 @@ function FleetEditor({
               profilu zapnete účet ve správě účtů.
             </p>
           )}
-          {scope !== 'drivers' && (
+          {scope !== 'drivers' && !driverView && (
             <p className="fleet-note">
               Neaktivní stav ukončí přiřazení soupravy. Servis a stav mimo provoz přiřazení
               zachovají.

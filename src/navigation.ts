@@ -10,6 +10,14 @@ export const paths: Record<Destination, string> = {
   trailers: '/firma/navesy',
   assignments: '/firma/prirazovani-techniky',
 };
+export function fleetDetailPath(scope: 'drivers' | 'vehicles' | 'trailers', id: string) {
+  return `${paths[scope]}/${encodeURIComponent(id)}`;
+}
+export function openFleetDetail(scope: 'drivers' | 'vehicles' | 'trailers', id: string) {
+  window.history.pushState(null, '', fleetDetailPath(scope, id));
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  window.scrollTo({ top: 0 });
+}
 export function pageFromPath(): Page {
   return (
     (Object.keys(paths) as Destination[]).find(

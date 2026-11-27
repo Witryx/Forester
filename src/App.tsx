@@ -186,14 +186,14 @@ export default function App() {
     );
   const driver = data.user.role === 'driver';
   const fleetPage = ['drivers', 'vehicles', 'trailers', 'assignments'].includes(page);
-  const forbidden = driver && (fleetPage || page === 'users');
+  const forbidden = driver && ['users', 'drivers', 'assignments'].includes(page);
   const titles: Record<Page, string> = {
     overview: 'Úvod',
     users: 'Správa účtů',
     profile: 'Můj profil',
     drivers: 'Řidiči',
-    vehicles: 'Tahače',
-    trailers: 'Návěsy',
+    vehicles: driver ? 'Můj tahač' : 'Tahače',
+    trailers: driver ? 'Můj návěs' : 'Návěsy',
     assignments: 'Přiřazování techniky',
     'not-found': 'Stránka nenalezena',
   };
@@ -353,7 +353,14 @@ export default function App() {
               {page === 'users' && <Accounts data={data} refresh={refresh} />}
               {page === 'profile' && <Profile user={data.user} onChanged={passwordChanged} />}
               {(page === 'drivers' || page === 'vehicles' || page === 'trailers') && (
-                <FleetPage key={page} scope={page} refresh={refresh} />
+                <FleetPage
+                  key={page}
+                  scope={page}
+                  refresh={refresh}
+                  driverView={driver}
+                  refreshedAt={driver ? data.fetchedAt : undefined}
+                  onOverview={() => navigate('overview')}
+                />
               )}
               {page === 'assignments' && <AssignmentsPage />}
             </>
