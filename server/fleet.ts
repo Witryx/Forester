@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { audit, type Store, type Row } from './store.js';
 import { DomainError } from './errors.js';
 import { removeAccount } from './accounts.js';
-import type { Availability, DriverRig, Fleet } from '../shared/types.js';
+import type { Assignment, Availability, DriverRig, Fleet } from '../shared/types.js';
 
 const name = z.string().trim().min(1).max(80);
 const note = z.string().trim().max(2000).default('');
@@ -388,18 +388,10 @@ export function registerFleet(
       .parse(req.body);
     await db.transaction(async () => {
       await reauthorize(req, true);
-      const driver = await db
-        .prepare('SELECT * FROM employees WHERE id=? AND archived_at IS NULL')
-        .get(req.params.id);
-      if (!driver) throw new DomainError(404, 'Řidič nebyl nalezen.');
-      if (driver.version !== input.version)
-        throw new DomainError(
-          409,
-          'Souprava nebo řidič se mezitím změnili. Načtěte aktuální stav.',
-        );
+      const employeeId = String(req.params.id);
+      await checkDriverVersion(employeeId, input.version);
       if (input.vehicleId && input.vehicleVersion !== undefined)
         await checkVehicleVersion(input.vehicleId, input.vehicleVersion);
-      const employeeId = String(driver.id);
       const previous = await openAssignment('employee_id', employeeId);
       const target = input.vehicleId && (await openAssignment('vehicle_id', input.vehicleId));
       const driverless = target && target.employee_id === null ? target : undefined;
@@ -433,11 +425,92 @@ export function registerFleet(
     });
     res.json({ ok: true });
   });
+  app.put('/api/vehicles/:id/assignment/driver', dispatcher, async (req, res) => {
+    const input = z
+      .union([
+        z.object({ driverId: z.null(), version }),
+        z.object({ driverId: z.string().min(1), driverVersion: version, version }),
+      ])
+      .parse(req.body);
+    const vehicleId = String(req.params.id);
+    await db.transaction(async () => {
+      await reauthorize(req, true);
+      await checkVehicleVersion(vehicleId, input.version);
+      const current = await openAssignment('vehicle_id', vehicleId);
+      if (!current) throw new DomainError(404, 'Souprava nebyla nalezena.');
+      if (current.employee_id === input.driverId) return;
+
+      const trailerId = current.trailer_id === null ? null : String(current.trailer_id);
+      const closing = [current];
+      let previousRig: Row | undefined;
+      if (input.driverId !== null) {
+        await checkDriverVersion(input.driverId, input.driverVersion);
+        previousRig = await openAssignment('employee_id', input.driverId);
+        if (previousRig) closing.push(previousRig);
+        await assertAssignmentAvailable(input.driverId, vehicleId, trailerId, closing);
+      }
+
+      const startsAt = await closeAssignments(closing);
+      const next =
+        input.driverId || trailerId
+          ? await insertAssignment(
+              input.driverId,
+              vehicleId,
+              trailerId,
+              startsAt,
+              current.approved_capacity_kg,
+            )
+          : null;
+      await audit(
+        db,
+        req.user,
+        'assignment.updated',
+        'vehicle',
+        vehicleId,
+        current,
+        next,
+        req.correlationId,
+      );
+
+      if (previousRig) {
+        const previousVehicleId = String(previousRig.vehicle_id);
+        const driverless = previousRig.trailer_id
+          ? await insertAssignment(
+              null,
+              previousVehicleId,
+              String(previousRig.trailer_id),
+              startsAt,
+              previousRig.approved_capacity_kg,
+            )
+          : null;
+        await audit(
+          db,
+          req.user,
+          'assignment.updated',
+          'vehicle',
+          previousVehicleId,
+          previousRig,
+          driverless,
+          req.correlationId,
+        );
+      }
+    });
+    res.json({ ok: true });
+  });
 
   function openAssignment(key: AssignmentKey, id: string) {
     return db
       .prepare(`SELECT * FROM default_assignments WHERE ${key}=? AND ends_at IS NULL`)
       .get(id);
+  }
+
+  async function checkDriverVersion(id: string, expected: number) {
+    const driver = await db
+      .prepare('SELECT version FROM employees WHERE id=? AND archived_at IS NULL')
+      .get(id);
+    if (!driver) throw new DomainError(404, 'Řidič nebyl nalezen.');
+    if (driver.version !== expected)
+      throw new DomainError(409, 'Souprava nebo řidič se mezitím změnili. Načtěte aktuální stav.');
   }
 
   async function checkVehicleVersion(id: string, expected: number) {
@@ -466,73 +539,12 @@ export function registerFleet(
     )
       return;
     const closing = [previous, driverless].filter((row) => row !== undefined);
-    if (vehicleId) {
-      const now = Date.now();
-      for (const [table, id, key] of [
-        ['employees', employeeId, 'employee_id'],
-        ['vehicles', vehicleId, 'vehicle_id'],
-        ['trailers', trailerId, 'trailer_id'],
-      ] as const) {
-        if (!id) continue;
-        const row = await db
-          .prepare(`SELECT active,status FROM ${table} WHERE id=? AND archived_at IS NULL`)
-          .get(id);
-        if (!row?.active || row.status !== 'available')
-          throw new DomainError(422, 'Pro přiřazení musí být vybraný řidič i technika dostupní.');
-        const blocked =
-          table === 'employees'
-            ? await db
-                .prepare(
-                  'SELECT id FROM absences WHERE employee_id=? AND starts_at<=? AND ends_at>?',
-                )
-                .get(id, now, now)
-            : await db
-                .prepare(
-                  `SELECT id FROM downtimes WHERE ${key}=? AND starts_at<=? AND (ends_at IS NULL OR ends_at>?)`,
-                )
-                .get(id, now, now);
-        if (blocked)
-          throw new DomainError(
-            422,
-            'Řidič nebo technika mají právě evidovanou nepřítomnost nebo odstávku.',
-          );
-        if (table === 'employees') continue;
-        const occupied = await openAssignment(key, id);
-        if (occupied && !closing.some((item) => item.id === occupied.id))
-          throw new DomainError(409, 'Technika už patří do jiné soupravy. Nejprve ji uvolněte.');
-        if (
-          await db
-            .prepare(
-              `SELECT r.id FROM reservations r JOIN orders o ON o.id=r.order_id
-           WHERE r.${key}=? AND ${activeReservation}
-           AND (o.employee_id IS NULL OR o.employee_id<>COALESCE(?,''))`,
-            )
-            .get(id, now, now, employeeId)
-        )
-          throw new DomainError(409, 'Technika je právě rezervovaná na přepravě.');
-      }
-    }
+    if (vehicleId) await assertAssignmentAvailable(employeeId, vehicleId, trailerId, closing);
     const startsAt = await closeAssignments(closing);
     const next = vehicleId
-      ? {
-          id: randomUUID(),
-          employee_id: employeeId,
-          vehicle_id: vehicleId,
-          trailer_id: trailerId,
-          starts_at: startsAt,
-        }
+      ? await insertAssignment(employeeId, vehicleId, trailerId, startsAt)
       : null;
-    if (next) {
-      await db
-        .prepare(
-          'INSERT INTO default_assignments (id,employee_id,vehicle_id,trailer_id,starts_at) VALUES (?,?,?,?,?)',
-        )
-        .run(next.id, employeeId, vehicleId, trailerId, startsAt);
-      await db.prepare('UPDATE vehicles SET version=version+1 WHERE id=?').run(vehicleId);
-      if (trailerId)
-        await db.prepare('UPDATE trailers SET version=version+1 WHERE id=?').run(trailerId);
-    }
-    if (employeeId)
+    if (!next && employeeId)
       await db.prepare('UPDATE employees SET version=version+1 WHERE id=?').run(employeeId);
     await audit(
       db,
@@ -544,6 +556,85 @@ export function registerFleet(
       next,
       req.correlationId,
     );
+  }
+
+  async function assertAssignmentAvailable(
+    employeeId: string | null,
+    vehicleId: string,
+    trailerId: string | null,
+    closing: Row[],
+  ) {
+    const now = Date.now();
+    for (const [table, id, key] of [
+      ['employees', employeeId, 'employee_id'],
+      ['vehicles', vehicleId, 'vehicle_id'],
+      ['trailers', trailerId, 'trailer_id'],
+    ] as const) {
+      if (!id) continue;
+      const row = await db
+        .prepare(`SELECT active,status FROM ${table} WHERE id=? AND archived_at IS NULL`)
+        .get(id);
+      if (!row?.active || row.status !== 'available')
+        throw new DomainError(422, 'Pro přiřazení musí být vybraný řidič i technika dostupní.');
+      const blocked =
+        table === 'employees'
+          ? await db
+              .prepare('SELECT id FROM absences WHERE employee_id=? AND starts_at<=? AND ends_at>?')
+              .get(id, now, now)
+          : await db
+              .prepare(
+                `SELECT id FROM downtimes WHERE ${key}=? AND starts_at<=? AND (ends_at IS NULL OR ends_at>?)`,
+              )
+              .get(id, now, now);
+      if (blocked)
+        throw new DomainError(
+          422,
+          'Řidič nebo technika mají právě evidovanou nepřítomnost nebo odstávku.',
+        );
+      if (table === 'employees') continue;
+      const occupied = await openAssignment(key, id);
+      if (occupied && !closing.some((item) => item.id === occupied.id))
+        throw new DomainError(409, 'Technika už patří do jiné soupravy. Nejprve ji uvolněte.');
+      if (
+        await db
+          .prepare(
+            `SELECT r.id FROM reservations r JOIN orders o ON o.id=r.order_id
+           WHERE r.${key}=? AND ${activeReservation}
+           AND (o.employee_id IS NULL OR o.employee_id<>COALESCE(?,''))`,
+          )
+          .get(id, now, now, employeeId)
+      )
+        throw new DomainError(409, 'Technika je právě rezervovaná na přepravě.');
+    }
+  }
+
+  async function insertAssignment(
+    employeeId: string | null,
+    vehicleId: string,
+    trailerId: string | null,
+    startsAt: number,
+    approvedCapacityKg: unknown = null,
+  ): Promise<Assignment & { approved_capacity_kg: unknown }> {
+    const next = {
+      id: randomUUID(),
+      employee_id: employeeId,
+      vehicle_id: vehicleId,
+      trailer_id: trailerId,
+      starts_at: startsAt,
+      ends_at: null,
+      approved_capacity_kg: approvedCapacityKg,
+    };
+    await db
+      .prepare(
+        'INSERT INTO default_assignments (id,employee_id,vehicle_id,trailer_id,starts_at,approved_capacity_kg) VALUES (?,?,?,?,?,?)',
+      )
+      .run(next.id, employeeId, vehicleId, trailerId, startsAt, approvedCapacityKg);
+    await db.prepare('UPDATE vehicles SET version=version+1 WHERE id=?').run(vehicleId);
+    if (trailerId)
+      await db.prepare('UPDATE trailers SET version=version+1 WHERE id=?').run(trailerId);
+    if (employeeId)
+      await db.prepare('UPDATE employees SET version=version+1 WHERE id=?').run(employeeId);
+    return next;
   }
 
   async function endAssignments(key: AssignmentKey, id: string) {

@@ -501,6 +501,136 @@ export function fleetContract(label: string, fixture: () => Promise<HttpFixture>
     }
   });
 
+  test(`${label}: změna řidiče a odřazení zachová soupravy a historii`, async () => {
+    const f = await fixture();
+    try {
+      const admin = await f.login();
+      const write = (path: string, body: unknown, method = 'POST') =>
+        f.call(path, body, admin.cookie, admin.csrf, method);
+      async function create(path: string, body: unknown) {
+        const response = await write(path, body);
+        assert.equal(response.status, 201, await response.clone().text());
+        return ((await response.json()) as { id: string }).id;
+      }
+      const first = await create('/api/drivers', driverBody);
+      const second = await create('/api/drivers', { ...driverBody, firstName: 'Pavel' });
+      const tractor = await create('/api/vehicles', vehicleBody);
+      const trailer = await create('/api/trailers', trailerBody);
+      const otherTractor = await create('/api/vehicles', {
+        ...vehicleBody,
+        plate: '5XR 9920',
+        vin: null,
+      });
+      const otherTrailer = await create('/api/trailers', { ...trailerBody, plate: '5XR 9921' });
+      const assign = (driver: string, vehicleId: string, trailerId: string | null, version = 1) =>
+        write(`/api/drivers/${driver}/assignment`, { vehicleId, trailerId, version }, 'PUT');
+      assert.equal((await assign(first, tractor, trailer)).status, 200);
+      assert.equal((await assign(second, otherTractor, otherTrailer)).status, 200);
+
+      const now = Date.now();
+      await f.db
+        .prepare('UPDATE default_assignments SET approved_capacity_kg=? WHERE vehicle_id=?')
+        .run(25000, tractor);
+      await f.db
+        .prepare('UPDATE default_assignments SET approved_capacity_kg=? WHERE vehicle_id=?')
+        .run(24000, otherTractor);
+      await f.db
+        .prepare(
+          `INSERT INTO orders (id,number,pickup,delivery,starts_at,ends_at,status,employee_id,vehicle_id,trailer_id)
+        VALUES ('future','QA-100','Les','Pila',?,?,'planned',?,?,?)`,
+        )
+        .run(now + 100000, now + 200000, first, tractor, trailer);
+      const route = `/api/vehicles/${tractor}/assignment/driver`;
+      const read = async () =>
+        (await (await f.call('/api/fleet', undefined, admin.cookie)).json()) as Fleet;
+      let fleet = await read();
+      const vehicleVersion = (id: string) => fleet.vehicles.find((v) => v.id === id)!.version;
+      const driverVersion = (id: string) => fleet.drivers.find((d) => d.id === id)!.version;
+      const nextDriver = {
+        driverId: second,
+        version: vehicleVersion(tractor),
+        driverVersion: driverVersion(second),
+      };
+      assert.equal((await f.call(route, nextDriver, admin.cookie, '', 'PUT')).status, 403);
+      assert.equal(
+        (await write(route, { ...nextDriver, driverVersion: nextDriver.driverVersion + 1 }, 'PUT'))
+          .status,
+        409,
+      );
+
+      await f.db
+        .prepare("INSERT INTO absences VALUES ('transfer-absence',?,'off_duty',?,?,?)")
+        .run(second, now - 1000, now + 60000, admin.data.user.id);
+      assert.equal((await write(route, nextDriver, 'PUT')).status, 422);
+      const unchanged = await read();
+      assert.equal(unchanged.assignments.length, 2);
+      assert.equal(unchanged.assignments.find((a) => a.vehicle_id === tractor)?.employee_id, first);
+      assert.equal(
+        unchanged.assignments.find((a) => a.vehicle_id === otherTractor)?.employee_id,
+        second,
+      );
+      await f.db.prepare("DELETE FROM absences WHERE id='transfer-absence'").run();
+
+      const changed = await write(route, nextDriver, 'PUT');
+      assert.equal(changed.status, 200, await changed.text());
+      assert.equal((await write(route, nextDriver, 'PUT')).status, 409);
+      fleet = await read();
+      assert.equal(fleet.assignments.length, 2);
+      assert.equal(fleet.assignments.find((a) => a.vehicle_id === tractor)?.employee_id, second);
+      assert.equal(fleet.assignments.find((a) => a.vehicle_id === tractor)?.trailer_id, trailer);
+      assert.equal(fleet.assignments.find((a) => a.vehicle_id === otherTractor)?.employee_id, null);
+      assert.equal(
+        fleet.assignments.find((a) => a.vehicle_id === otherTractor)?.trailer_id,
+        otherTrailer,
+      );
+      for (const [vehicle, capacity] of [
+        [tractor, 25000],
+        [otherTractor, 24000],
+      ]) {
+        const open = await f.db
+          .prepare(
+            'SELECT approved_capacity_kg FROM default_assignments WHERE vehicle_id=? AND ends_at IS NULL',
+          )
+          .get(vehicle);
+        assert.equal(open?.approved_capacity_kg, capacity);
+        const history = await f.db
+          .prepare(
+            'SELECT ends_at FROM default_assignments WHERE vehicle_id=? AND ends_at IS NOT NULL',
+          )
+          .all(vehicle);
+        assert.equal(history.length, 1);
+      }
+      assert.equal(
+        (await f.db.prepare("SELECT employee_id FROM orders WHERE id='future'").get())?.employee_id,
+        first,
+      );
+
+      const remove = await write(
+        route,
+        { driverId: null, version: vehicleVersion(tractor) },
+        'PUT',
+      );
+      assert.equal(remove.status, 200, await remove.text());
+      fleet = await read();
+      assert.equal(fleet.assignments.find((a) => a.vehicle_id === tractor)?.employee_id, null);
+      assert.equal(fleet.assignments.find((a) => a.vehicle_id === tractor)?.trailer_id, trailer);
+      assert.equal((await assign(first, tractor, null, driverVersion(first))).status, 200);
+      fleet = await read();
+      assert.equal(
+        (await write(route, { driverId: null, version: vehicleVersion(tractor) }, 'PUT')).status,
+        200,
+      );
+      fleet = await read();
+      assert.equal(
+        fleet.assignments.some((a) => a.vehicle_id === tractor),
+        false,
+      );
+      assert.equal(fleet.vehicles.find((v) => v.id === tractor)?.availability, 'available');
+    } finally {
+      await f.close();
+    }
+  });
+
   test(`${label}: odstávky a rozpracovaná přeprava mají přednost před volnou technikou`, async () => {
     const f = await fixture();
     try {

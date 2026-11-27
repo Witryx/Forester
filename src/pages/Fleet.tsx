@@ -719,6 +719,11 @@ export function AssignmentsPage() {
   const [query, setQuery] = useState('');
   const [opening, setOpening] = useState(false);
   const [editor, setEditor] = useState<AssignmentContext | null>(null);
+  const [driverEditor, setDriverEditor] = useState<{
+    fleet: Fleet;
+    vehicle: FleetVehicle;
+    assignment: Assignment;
+  } | null>(null);
   const rigs = (fleet?.assignments ?? []).flatMap((assignment) => {
     const driver = fleet?.drivers.find((item) => item.id === assignment.employee_id);
     const vehicle = fleet?.vehicles.find((item) => item.id === assignment.vehicle_id);
@@ -733,7 +738,7 @@ export function AssignmentsPage() {
   );
   const canAssign = fleet?.vehicles.some(assignable);
 
-  async function openEditor(vehicleId?: string) {
+  async function openEditor(vehicleId?: string, action: 'equipment' | 'driver' = 'equipment') {
     setOpening(true);
     try {
       const current = await load();
@@ -741,6 +746,10 @@ export function AssignmentsPage() {
       const vehicle = current.vehicles.find((item) => item.id === vehicleId);
       if (vehicleId && !vehicle) return;
       const rig = current.assignments.find((item) => item.vehicle_id === vehicleId);
+      if (action === 'driver') {
+        if (vehicle && rig) setDriverEditor({ fleet: current, vehicle, assignment: rig });
+        return;
+      }
       const driver = current.drivers.find((item) => item.id === rig?.employee_id);
       setEditor(driver ? { fleet: current, driver } : { fleet: current, vehicle });
     } finally {
@@ -855,9 +864,18 @@ export function AssignmentsPage() {
                         </dd>
                       </div>
                     </dl>
-                    <Button secondary disabled={opening} onClick={() => openEditor(vehicle.id)}>
-                      <Pencil size={16} /> Upravit
-                    </Button>
+                    <div className="fleet-assignment-actions">
+                      <Button
+                        secondary
+                        disabled={opening}
+                        onClick={() => openEditor(vehicle.id, 'driver')}
+                      >
+                        {driver ? 'Změnit řidiče' : 'Přiřadit řidiče'}
+                      </Button>
+                      <Button secondary disabled={opening} onClick={() => openEditor(vehicle.id)}>
+                        <Pencil size={16} /> Upravit
+                      </Button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -883,7 +901,135 @@ export function AssignmentsPage() {
           onSaved={load}
         />
       )}
+      {driverEditor && (
+        <RigDriverEditor {...driverEditor} onClose={() => setDriverEditor(null)} onSaved={load} />
+      )}
     </div>
+  );
+}
+
+function RigDriverEditor({
+  fleet,
+  vehicle,
+  assignment,
+  onClose,
+  onSaved,
+}: {
+  fleet: Fleet;
+  vehicle: FleetVehicle;
+  assignment: Assignment;
+  onClose: () => void;
+  onSaved: () => Promise<unknown>;
+}) {
+  const [driverId, setDriverId] = useState(assignment.employee_id ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const driver = fleet.drivers.find((item) => item.id === driverId);
+  const trailer = fleet.trailers.find((item) => item.id === assignment.trailer_id);
+  const dirty = (driverId || null) !== assignment.employee_id;
+  useDirty(dirty);
+  const previous =
+    dirty &&
+    fleet.assignments.find((item) => item.employee_id === driverId && item.id !== assignment.id);
+  const previousVehicle =
+    previous && fleet.vehicles.find((item) => item.id === previous.vehicle_id);
+  const previousTrailer =
+    previous && fleet.trailers.find((item) => item.id === previous.trailer_id);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!dirty || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/vehicles/${vehicle.id}/assignment/driver`, {
+        method: 'PUT',
+        body: {
+          driverId: driver?.id ?? null,
+          driverVersion: driver?.version,
+          version: vehicle.version,
+        },
+      });
+      onClose();
+      toast(
+        driver
+          ? 'Řidič byl přiřazen k soupravě.'
+          : trailer
+            ? 'Souprava je bez řidiče.'
+            : 'Tahač je volný.',
+      );
+      await onSaved();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      title={assignment.employee_id ? 'Změnit řidiče' : 'Přiřadit řidiče'}
+      description={
+        trailer ? `Tahač ${vehicle.plate} · Návěs ${trailer.plate}` : `Tahač ${vehicle.plate}`
+      }
+      dirty={dirty}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <form className="fleet-form" onSubmit={save}>
+        <Message error={error} />
+        <fieldset disabled={busy}>
+          <Field label="Řidič">
+            <select
+              name="driverId"
+              value={driverId}
+              onChange={(event) => {
+                setDriverId(event.target.value);
+                setError(null);
+              }}
+            >
+              <option value="">Bez řidiče</option>
+              {fleet.drivers
+                .filter((item) => item.id === assignment.employee_id || assignable(item))
+                .map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {itemName(item)} · {item.code}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          {previousVehicle && (
+            <p className="fleet-note" role="status">
+              {previousTrailer
+                ? `Dosavadní souprava ${previousVehicle.plate} / ${previousTrailer.plate} zůstane bez řidiče.`
+                : `Dosavadní tahač ${previousVehicle.plate} se uvolní.`}
+            </p>
+          )}
+          {!driverId && dirty && (
+            <p className="fleet-note" role="status">
+              {trailer
+                ? 'Tahač a návěs zůstanou spojené jako souprava bez řidiče.'
+                : 'Tahač se uvolní.'}
+            </p>
+          )}
+        </fieldset>
+        <div className="modal-footer">
+          <Button
+            secondary
+            disabled={busy}
+            onClick={() => {
+              if (!dirty || window.confirm('Zahodit neuložené změny?')) onClose();
+            }}
+          >
+            Zrušit
+          </Button>
+          <Button type="submit" disabled={!dirty || busy}>
+            {busy ? 'Ukládání…' : 'Uložit změnu'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

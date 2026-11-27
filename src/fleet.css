@@ -102,7 +102,7 @@
   gap: 12px;
 }
 .fleet-assignment-panel {
-  --assignment-columns: repeat(3, minmax(0, 1fr)) 112px;
+  --assignment-columns: repeat(3, minmax(0, 1fr)) 248px;
   --assignment-gap: 16px;
 }
 .fleet-assignment-panel h2 {
@@ -153,7 +153,11 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
-.fleet-assignment-list li > .btn-secondary {
+.fleet-assignment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
   justify-self: end;
 }
 .fleet-driver-header,
