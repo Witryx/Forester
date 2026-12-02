@@ -11,6 +11,7 @@ import { createVercelHandler, restoreApiUrl } from '../server/vercel-handler';
 import { qualifyPostgresTables } from '../server/postgres-schema';
 import { fleetContract } from './fleet-contract';
 import { accountDeletionContract } from './account-deletion-contract';
+import { orderContract } from './order-contract';
 
 // A real PostgreSQL engine in WASM. One test connection is serialized because PGlite has one session.
 async function fixture(beforeMigration?: string) {
@@ -60,7 +61,9 @@ async function httpFixture() {
   await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   async function call(path: string, body?: unknown, cookie = '', csrf = '', method?: string) {
-    const rewrittenPath = '/api?__foresterPath=' + encodeURIComponent(path.slice('/api/'.length));
+    const url = new URL(path, base);
+    url.searchParams.set('__foresterPath', url.pathname.slice('/api/'.length));
+    const rewrittenPath = '/api' + url.search;
     return fetch(base + rewrittenPath, {
       method: method ?? (body === undefined ? 'GET' : 'POST'),
       headers: {
@@ -101,6 +104,7 @@ async function httpFixture() {
 
 fleetContract('PostgreSQL', httpFixture);
 accountDeletionContract('PostgreSQL', httpFixture);
+orderContract('PostgreSQL', httpFixture);
 
 test('PostgreSQL: migrace a první účet jsou opakovatelné, audit zůstává neměnný', async () => {
   const { db, pool } = await fixture();

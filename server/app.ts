@@ -12,6 +12,7 @@ import { resolveOrigins } from './origins.js';
 import type { User } from '../shared/types.js';
 import { getDriverRig, registerFleet } from './fleet.js';
 import { removeAccount } from './accounts.js';
+import { registerOrders } from './orders.js';
 z.config(z.locales.cs());
 declare global {
   namespace Express {
@@ -515,6 +516,7 @@ export async function createApp(
     res.json({ ok: true });
   });
   registerFleet(app, db, dispatcher, reauthorize);
+  registerOrders(app, db, dispatcher, reauthorize);
   app.use('/api', (_req, _res, next) =>
     next(new DomainError(404, 'Tento požadavek není dostupný.')),
   );

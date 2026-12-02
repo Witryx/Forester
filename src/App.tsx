@@ -18,6 +18,8 @@ import {
   Truck,
   UsersRound,
   Container,
+  CalendarDays,
+  ClipboardList,
   type LucideIcon,
 } from 'lucide-react';
 import { api, ApiError, setCsrf } from './api';
@@ -30,6 +32,7 @@ import { Home } from './pages/Home';
 import { Accounts } from './pages/Accounts';
 import { Profile } from './pages/Profile';
 import { AssignmentsPage, FleetPage } from './pages/Fleet';
+import { OrderWorkspace } from './pages/Orders';
 function NavItem({
   icon: Icon,
   label,
@@ -151,7 +154,8 @@ export default function App() {
         <Login
           onLogin={async () => {
             const next = await refresh();
-            if (next) navigate('overview');
+            if (next && (window.location.pathname === '/' || pageFromPath() === 'not-found'))
+              navigate('overview');
           }}
           theme={theme}
           toggleTheme={toggleTheme}
@@ -186,6 +190,7 @@ export default function App() {
     );
   const driver = data.user.role === 'driver';
   const fleetPage = ['drivers', 'vehicles', 'trailers', 'assignments'].includes(page);
+  const orderPage = page === 'orders' || page === 'dispatch';
   const forbidden = driver && ['users', 'drivers', 'assignments'].includes(page);
   const titles: Record<Page, string> = {
     overview: 'Úvod',
@@ -195,11 +200,13 @@ export default function App() {
     vehicles: driver ? 'Můj tahač' : 'Tahače',
     trailers: driver ? 'Můj návěs' : 'Návěsy',
     assignments: 'Přiřazování techniky',
+    orders: driver ? 'Moje zakázky' : 'Zakázky',
+    dispatch: 'Dispečink',
     'not-found': 'Stránka nenalezena',
   };
   return (
     <div
-      className={`app-layout ${fleetPage || (driver && page === 'overview') ? 'fleet-layout' : ''}`}
+      className={`app-layout ${fleetPage || (driver && page === 'overview') ? 'fleet-layout' : ''} ${orderPage ? 'order-layout' : ''}`}
     >
       {mobile && (
         <button
@@ -238,6 +245,8 @@ export default function App() {
             selected={page === 'overview'}
             onClick={() => navigate('overview')}
           />
+          <NavItem icon={ClipboardList} label={titles.orders} selected={page === 'orders'} onClick={() => navigate('orders')} />
+          <NavItem icon={CalendarDays} label={titles.dispatch} selected={page === 'dispatch'} onClick={() => navigate('dispatch')} />
           {!driver && (
             <>
               <NavItem
@@ -363,6 +372,7 @@ export default function App() {
                 />
               )}
               {page === 'assignments' && <AssignmentsPage />}
+              {orderPage && <OrderWorkspace key={page} dispatch={page === 'dispatch'} driver={driver} />}
             </>
           )}
           <footer className="page-footer">

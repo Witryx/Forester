@@ -841,16 +841,19 @@ test('Přerušený demo seed nezanechá částečné účty ani práci; lze jej 
   }
 });
 
-test('Plán přeprav a audit zůstávají neveřejné; vozový park spravuje pouze dispečer', async () => {
+test('Audit zůstává neveřejný a řidič v plánu přeprav vidí jen svou práci', async () => {
   const f = await httpFixture();
   try {
     const a = await f.login();
     const d = await f.login('ridic');
     const count = f.db.prepare('SELECT COUNT(*) AS n FROM orders').get()!.n;
     for (const session of [a, d]) {
-      for (const path of ['/api/audit', '/api/orders/demo', '/api/orders']) {
+      for (const path of ['/api/audit', '/api/orders/demo']) {
         assert.equal((await f.call(path, undefined, session.cookie)).status, 404, path);
       }
+      const orders = await f.call('/api/orders', undefined, session.cookie);
+      assert.equal(orders.status, 200);
+      assert.equal((await orders.json()).total, session === a ? 4 : 2);
       assert.equal(
         (await f.call('/api/reservations', {}, session.cookie, session.csrf)).status,
         404,

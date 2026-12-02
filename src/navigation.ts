@@ -1,5 +1,5 @@
 export type Destination =
-  'overview' | 'users' | 'profile' | 'drivers' | 'vehicles' | 'trailers' | 'assignments';
+  'overview' | 'users' | 'profile' | 'drivers' | 'vehicles' | 'trailers' | 'assignments' | 'orders' | 'dispatch';
 export type Page = Destination | 'not-found';
 export const paths: Record<Destination, string> = {
   overview: '/firma',
@@ -9,6 +9,8 @@ export const paths: Record<Destination, string> = {
   vehicles: '/firma/tahace',
   trailers: '/firma/navesy',
   assignments: '/firma/prirazovani-techniky',
+  orders: '/firma/zakazky',
+  dispatch: '/firma/dispecink',
 };
 export function fleetDetailPath(scope: 'drivers' | 'vehicles' | 'trailers', id: string) {
   return `${paths[scope]}/${encodeURIComponent(id)}`;

@@ -10,7 +10,8 @@ const name = z.string().trim().min(1).max(80);
 const note = z.string().trim().max(2000).default('');
 const version = z.number().int().positive();
 const positive = z.number().int().positive().max(200000).nullable();
-const activeReservation = "r.starts_at<=? AND (r.ends_at>? OR o.status='in_progress')";
+const activeReservation =
+  "CASE WHEN o.status='in_progress' THEN COALESCE(o.actual_start,r.starts_at) ELSE r.starts_at END<=? AND (r.ends_at>? OR o.status='in_progress')";
 const currentAssignment =
   'a.driver_deleted=0 AND a.starts_at<=? AND (a.ends_at IS NULL OR a.ends_at>?)';
 type AssignmentKey = 'employee_id' | 'vehicle_id' | 'trailer_id';
@@ -338,8 +339,8 @@ export function registerFleet(
           .prepare("INSERT INTO order_status_events VALUES (?,?,'planned','waiting',?,?)")
           .run(randomUUID(), order.id, req.user.id, now);
         await db
-          .prepare('DELETE FROM outbox_events WHERE dedup_key=? AND processed_at IS NULL')
-          .run(`order.assigned:${order.id}`);
+          .prepare('DELETE FROM outbox_events WHERE (dedup_key=? OR dedup_key LIKE ?) AND processed_at IS NULL')
+          .run(`order.assigned:${order.id}`, `order.assigned:${order.id}:%`);
       }
       await db
         .prepare(

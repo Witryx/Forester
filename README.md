@@ -63,4 +63,6 @@ Původní databáze zůstane zachovaná. Seed je opakovatelný, transakční a o
 - [UI/UX a wireframy](docs/ui-ux.md), [ověření a manuální checklist](docs/overeni.md).
 - [Řidiči a vozový park](docs/vozovy-park.md) — aktuální funkce, API, migrace, fotografie a přiřazování souprav.
 
-Plánování přeprav, rezervace a prohlížení auditu zatím nemají vlastní rozhraní. Dostupnost vozového parku zohledňuje existující rezervace, odstávky a nepřítomnosti v databázi. Automatické kontroly zahrnují SQLite i PostgreSQL; kontrolu na skutečném telefonu je nutné provést na cílovém zařízení.
+V **Zakázkách** dispečer eviduje přepravy, upravuje trasu a termín, filtruje seznam a přiřazuje řidiče a soupravy. Čekající zakázku lze uložit bez obsazení. Naplánování rezervuje prostředky po ověření dostupnosti.
+
+V **Dispečinku** je denní plán s termíny, řidiči, soupravami a rychlou změnou stavu. Zapsaná dovolená, nemoc nebo volno upozorní na již naplánované kolize. Řidič vidí své zakázky a může svou jízdu zahájit a dokončit. Termíny se zobrazují v časové zóně `Europe/Prague`.

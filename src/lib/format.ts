@@ -1,4 +1,6 @@
-export const zone = 'Europe/Prague';
+import { planningZone } from '../../shared/planning-time';
+
+export const zone = planningZone;
 export const dayKey = (date: number | Date) =>
   new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(date);
 export const time = (date: number) =>

@@ -7,6 +7,7 @@ import { initDispatcher } from '../server/seed';
 import { createApp } from '../server/app';
 import { fleetContract } from './fleet-contract';
 import { accountDeletionContract } from './account-deletion-contract';
+import { orderContract } from './order-contract';
 
 async function httpFixture() {
   const raw = openDb(':memory:');
@@ -51,3 +52,4 @@ async function httpFixture() {
 
 fleetContract('SQLite', httpFixture);
 accountDeletionContract('SQLite', httpFixture);
+orderContract('SQLite', httpFixture);

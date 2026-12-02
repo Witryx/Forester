@@ -37,6 +37,26 @@ export interface DriverRig {
   vehicle: RigEquipment;
   trailer: RigEquipment | null;
 }
+export const orderStatuses = [
+  'waiting',
+  'planned',
+  'in_progress',
+  'completed',
+  'cancelled',
+] as const;
+export type OrderStatus = (typeof orderStatuses)[number];
+export const orderTransitions: Record<OrderStatus, readonly OrderStatus[]> = {
+  waiting: ['planned', 'cancelled'],
+  planned: ['in_progress', 'waiting', 'cancelled'],
+  in_progress: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: ['waiting'],
+};
+export const orderMaterials: Record<string, string> = {
+  timber: 'Dřevo',
+  chips: 'Štěpka',
+  other: 'Jiný náklad',
+};
 export interface Order {
   id: string;
   number: string;
@@ -44,19 +64,67 @@ export interface Order {
   delivery: string;
   starts_at: number;
   ends_at: number;
-  status: string;
-  employee_id: string;
-  vehicle_id: string;
+  status: OrderStatus;
+  employee_id: string | null;
+  vehicle_id: string | null;
   trailer_id: string | null;
   material: string;
   weight_kg: number | null;
   volume_milli: number | null;
   note: string;
-  driver_name: string;
-  plate: string;
+  driver_name: string | null;
+  plate: string | null;
   trailer_plate: string | null;
   version: number;
   price_cents?: number | null;
+  customer_id: string | null;
+  customer_name: string | null;
+  requires_crane: number;
+  requires_trailer: number;
+  approved_capacity_kg: number | null;
+  actual_start: number | null;
+  actual_end: number | null;
+  issues: PlanningIssue[];
+}
+export interface PlanningIssue {
+  field: 'employeeId' | 'vehicleId' | 'trailerId' | 'approvedCapacityKg' | 'plan';
+  message: string;
+}
+export interface OrderHistory {
+  old_status: OrderStatus | null;
+  new_status: OrderStatus;
+  actor_name: string;
+  created_at: number;
+}
+export interface OrderDetail extends Order {
+  history: OrderHistory[];
+  cancellationReason?: string;
+}
+export interface OrderList {
+  orders: Order[];
+  total: number;
+  page: number;
+  pages: number;
+}
+export type AbsenceKind = 'vacation' | 'sick' | 'off_duty';
+export interface DispatchAbsence {
+  id: string;
+  employee_id: string;
+  kind: AbsenceKind;
+  starts_at: number;
+  ends_at: number;
+  driver_name: string;
+}
+export interface DispatchDay {
+  orders: Order[];
+  absences: DispatchAbsence[];
+}
+export interface OrderOptions {
+  customers: { id: string; name: string }[];
+  drivers: Pick<Driver, 'id' | 'first_name' | 'last_name' | 'active' | 'status'>[];
+  vehicles: Pick<FleetVehicle, 'id' | 'plate' | 'active' | 'status'>[];
+  trailers: Pick<FleetTrailer, 'id' | 'plate' | 'active' | 'status'>[];
+  assignments: (Assignment & { approved_capacity_kg: number | null })[];
 }
 export interface Audit {
   id: string;
