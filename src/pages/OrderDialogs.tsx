@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, ArrowRight, Pencil } from 'lucide-react';
 import {
   orderMaterials,
   orderTransitions,
   type AbsenceKind,
+  type AbsenceOrderConflict,
   type OrderDetail,
   type OrderOptions,
   type OrderStatus,
@@ -18,6 +19,7 @@ import {
   formatMeasure,
   money,
   orderMoment,
+  orderSlot,
 } from '../lib/order-format';
 
 const transitionLabels: Record<OrderStatus, string> = {
@@ -262,6 +264,36 @@ export function OrderDetailDialog({
   );
 }
 
+export function AbsenceConflictList({
+  conflicts,
+  open,
+}: {
+  conflicts: AbsenceOrderConflict[];
+  open?: (id: string) => void;
+}) {
+  return (
+    <ul className="absence-conflict-list">
+      {conflicts.map((conflict) => (
+        <li key={conflict.id}>
+          {open ? (
+            <button type="button" className="order-link" onClick={() => open(conflict.id)}>
+              {conflict.number}
+            </button>
+          ) : (
+            <strong>{conflict.number}</strong>
+          )}
+          <span>
+            {orderSlot({ starts_at: conflict.overlapStart, ends_at: conflict.overlapEnd })}
+          </span>
+          <span>
+            {conflict.pickup} → {conflict.delivery}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function AbsenceDialog({
   day,
   options,
@@ -273,30 +305,58 @@ export function AbsenceDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const [employeeId, setEmployeeId] = useState('');
+  const [from, setFrom] = useState(day);
+  const [to, setTo] = useState(day);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
+  const [checked, setChecked] = useState<{
+    key: string;
+    conflicts: AbsenceOrderConflict[] | null;
+  }>();
+  const validDay = (value: string) =>
+    value.length === 10 && value >= '1900-01-01' && value <= '9998-12-31';
+  const reversed = !!(from && to && to < from);
+  const period =
+    employeeId && !reversed && validDay(from) && validDay(to)
+      ? {
+          employeeId,
+          startsAt: new Date(planningDayWindow(from).start).toISOString(),
+          endsAt: new Date(planningDayWindow(to).end).toISOString(),
+        }
+      : null;
+  const checkKey = period ? JSON.stringify(period) : '';
+  const check = checked?.key === checkKey ? checked : undefined;
+  useEffect(() => {
+    if (!checkKey) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const { conflicts } = await api<{ conflicts: AbsenceOrderConflict[] }>(
+          '/dispatch/absences/check',
+          { method: 'POST', body: JSON.parse(checkKey) },
+        );
+        if (active) setChecked({ key: checkKey, conflicts });
+      } catch {
+        if (active) setChecked({ key: checkKey, conflicts: null });
+      }
+    }, 200);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [checkKey]);
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const from = String(form.get('from'));
-    const to = String(form.get('to'));
-    if (to < from) {
-      setError(
-        new Error('Poslední den nepřítomnosti musí následovat po prvním nebo s ním být shodný.'),
-      );
-      return;
-    }
+    if (!period || !check || saving) return;
+    const kind = new FormData(event.currentTarget).get('kind');
     setSaving(true);
     setError(null);
     try {
       await api('/dispatch/absences', {
         method: 'POST',
-        body: {
-          employeeId: form.get('employeeId'),
-          kind: form.get('kind'),
-          startsAt: new Date(planningDayWindow(from).start).toISOString(),
-          endsAt: new Date(planningDayWindow(to).end).toISOString(),
-        },
+        body: { ...period, kind },
       });
       onSaved();
     } catch (issue) {
@@ -310,7 +370,12 @@ export function AbsenceDialog({
       <form className="order-dialog order-form" onSubmit={save}>
         <div className="order-form-grid">
           <Field label="Řidič">
-            <select name="employeeId" required defaultValue="">
+            <select
+              name="employeeId"
+              required
+              value={employeeId}
+              onChange={(e) => setEmployeeId(e.target.value)}
+            >
               <option value="" disabled>
                 Vyberte řidiče
               </option>
@@ -339,7 +404,8 @@ export function AbsenceDialog({
               min="1900-01-01"
               max="9998-12-31"
               required
-              defaultValue={day}
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
             />
           </Field>
           <Field label="Poslední den" hint="Zahrnuje celý poslední den.">
@@ -349,16 +415,44 @@ export function AbsenceDialog({
               min="1900-01-01"
               max="9998-12-31"
               required
-              defaultValue={day}
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+              aria-invalid={reversed || undefined}
+              aria-describedby={reversed ? 'absence-range-error' : undefined}
             />
           </Field>
+        </div>
+        {reversed && (
+          <p id="absence-range-error" className="error" role="alert">
+            Poslední den musí být stejný jako první den nebo pozdější.
+          </p>
+        )}
+        <div aria-live="polite" className="absence-preview">
+          {checkKey &&
+            (check?.conflicts?.length ? (
+              <div className="absence-conflicts">
+                <h3>
+                  <AlertTriangle size={16} aria-hidden="true" /> Řidič má v tomto termínu zakázky
+                </h3>
+                <AbsenceConflictList conflicts={check.conflicts} />
+                <p>Po uložení se dotčené zakázky označí v dispečinku.</p>
+              </div>
+            ) : (
+              <p className="absence-preview-status">
+                {!check
+                  ? 'Ověřuji zakázky řidiče…'
+                  : check.conflicts === null
+                    ? 'Zakázky se teď nepodařilo ověřit. Případné kolize se zobrazí po uložení v dispečinku.'
+                    : 'Termín je bez kolize se zakázkami.'}
+              </p>
+            ))}
         </div>
         <Message error={error} />
         <div className="order-dialog-actions">
           <Button secondary disabled={saving} onClick={onClose}>
             Zpět
           </Button>
-          <Button type="submit" disabled={saving}>
+          <Button type="submit" disabled={saving || !period || !check}>
             Uložit nepřítomnost
           </Button>
         </div>

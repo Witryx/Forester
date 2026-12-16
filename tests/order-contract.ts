@@ -1,7 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DispatchDay, OrderDetail, OrderList, PlanningIssue } from '../shared/types';
-import { planningDate, planningZone, shiftPlanningDate } from '../shared/planning-time';
+import type {
+  AbsenceOrderConflict,
+  DispatchDay,
+  OrderDetail,
+  OrderList,
+  PlanningIssue,
+} from '../shared/types';
+import {
+  planningDate,
+  planningDayWindow,
+  planningZone,
+  shiftPlanningDate,
+} from '../shared/planning-time';
 import { driverBody, trailerBody, vehicleBody, type HttpFixture } from './fleet-contract';
 
 export function orderContract(label: string, fixture: () => Promise<HttpFixture>) {
@@ -149,13 +160,47 @@ export function orderContract(label: string, fixture: () => Promise<HttpFixture>
       });
       assert.equal(await reservations(adjacent), 3);
 
-      const leave = await created('/api/dispatch/absences', {
+      const vacation = {
         employeeId: driver,
         kind: 'vacation',
-        startsAt: `${firstDay}T00:00:00+01:00`,
-        endsAt: `${thirdDay}T00:00:00+01:00`,
-      });
+        startsAt: new Date(planningDayWindow(firstDay).start).toISOString(),
+        endsAt: new Date(planningDayWindow(thirdDay).start).toISOString(),
+      };
+      const checkAbsence = (period: typeof vacation) =>
+        call('/api/dispatch/absences/check', period);
+      const preview = await checkAbsence(vacation);
+      assert.equal(preview.status, 200, await preview.clone().text());
+      const { conflicts } = (await preview.json()) as { conflicts: AbsenceOrderConflict[] };
+      assert.deepEqual(
+        conflicts.map((conflict) => conflict.id),
+        [id, adjacent],
+      );
+      const ordersBeforeLeave = await detail(id);
+      assert.deepEqual(ordersBeforeLeave.issues, []);
+      const boundary = await checkAbsence({ ...vacation, endsAt: body.startsAt });
+      assert.deepEqual(await boundary.json(), { conflicts: [] });
+      assert.equal((await asDriver('/api/dispatch/absences/check', vacation)).status, 403);
+
+      const leave = await created('/api/dispatch/absences', vacation);
       assert.match((await detail(id)).issues[0].message, /Dovolená/);
+      for (const [date, conflictsForDay] of [
+        [firstDay, [id]],
+        [secondDay, [id, adjacent]],
+      ] as const) {
+        const dispatch = (await (await call(`/api/dispatch?day=${date}`)).json()) as DispatchDay;
+        const absence = dispatch.absences.find((absence) => absence.id === leave);
+        assert.deepEqual(
+          absence?.conflicts.map((conflict) => conflict.id),
+          conflictsForDay,
+        );
+        const window = planningDayWindow(date);
+        assert.ok(
+          absence?.conflicts.every(
+            (conflict) =>
+              conflict.overlapStart >= window.start && conflict.overlapEnd <= window.end,
+          ),
+        );
+      }
       assert.deepEqual(
         ((await (await asDriver(`/api/orders/${id}`)).json()) as OrderDetail).issues,
         [{ field: 'plan', message: 'Termín nebo soupravu musí zkontrolovat dispečer.' }],
@@ -170,6 +215,10 @@ export function orderContract(label: string, fixture: () => Promise<HttpFixture>
         200,
       );
       assert.deepEqual((await detail(id)).issues, []);
+      const dispatchAfterRemoval = (await (
+        await call(`/api/dispatch?day=${firstDay}`)
+      ).json()) as DispatchDay;
+      assert.deepEqual(dispatchAfterRemoval.absences, []);
       await f.db
         .prepare('INSERT INTO downtimes (id,vehicle_id,kind,starts_at,reason) VALUES (?,?,?,?,?)')
         .run('downtime', vehicle, 'service', Date.parse(body.startsAt), 'Servis');
@@ -213,10 +262,13 @@ export function orderContract(label: string, fixture: () => Promise<HttpFixture>
       assert.match((await detail(id)).issues[0]?.message, /Řidič: Nemoc/);
       const todayDispatch = await call(`/api/dispatch?day=${planningDate(actualStart)}`);
       assert.equal(todayDispatch.status, 200);
-      const earlyTrip = ((await todayDispatch.json()) as DispatchDay).orders.find(
-        (order) => order.id === id,
-      );
+      const todayPlan = (await todayDispatch.json()) as DispatchDay;
+      const earlyTrip = todayPlan.orders.find((order) => order.id === id);
       assert.match(earlyTrip?.issues[0]?.message ?? '', /Řidič: Nemoc/);
+      assert.equal(
+        todayPlan.absences.find((absence) => absence.id === earlyLeave)?.conflicts[0]?.id,
+        id,
+      );
       assert.equal(
         (await call(`/api/dispatch/absences/${earlyLeave}`, undefined, 'DELETE')).status,
         200,
@@ -251,6 +303,8 @@ export function orderContract(label: string, fixture: () => Promise<HttpFixture>
       );
       assert.equal((await detail(adjacent)).cancellationReason, 'Změna nakládky');
       assert.equal(await reservations(adjacent), 0);
+      const afterClosing = await checkAbsence(vacation);
+      assert.deepEqual(await afterClosing.json(), { conflicts: [] });
 
       const now = Date.now();
       const overdue = await created('/api/orders', {

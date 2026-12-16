@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { Express, Request, RequestHandler } from 'express';
 import { z } from 'zod';
 import { planningDate, planningDayWindow } from '../shared/planning-time.js';
-import { orderStatuses, orderTransitions, type OrderStatus } from '../shared/types.js';
+import {
+  orderStatuses,
+  orderTransitions,
+  type AbsenceOrderConflict,
+  type OrderStatus,
+} from '../shared/types.js';
 import { DomainError } from './errors.js';
 import {
   instant,
@@ -49,13 +54,13 @@ const listQuery = z
     path: ['to'],
     message: 'Konec období musí být ve stejný den nebo později.',
   });
-const absenceInput = z
-  .object({
-    employeeId: z.string().min(1).max(100),
-    kind: z.enum(['vacation', 'sick', 'off_duty']),
-    startsAt: instant,
-    endsAt: instant,
-  })
+const absencePeriod = z.object({
+  employeeId: z.string().min(1).max(100),
+  startsAt: instant,
+  endsAt: instant,
+});
+const absenceInput = absencePeriod
+  .extend({ kind: z.enum(['vacation', 'sick', 'off_duty']) })
   .refine(validInterval, intervalError);
 const pageSize = 25;
 const selectedOrder = `SELECT o.*,c.name AS customer_name,
@@ -89,17 +94,7 @@ async function findOrder(db: Store, req: Request, id: string) {
 async function presentOrders(db: Store, rows: Row[], driver = false) {
   const now = Date.now();
   const plans = new Map(
-    rows
-      .filter((row) => row.status === 'planned' || row.status === 'in_progress')
-      .map((row) => {
-        const plan = planFromRow(row);
-        return [
-          row.id,
-          row.status === 'in_progress'
-            ? activeInterval(plan, Number(row.actual_start ?? row.starts_at), now)
-            : plan,
-        ] as const;
-      }),
+    rows.filter(isActiveOrder).map((row) => [row.id, activeOrderPlan(row, now)] as const),
   );
   const issues = plans.size ? await orderAvailability(db, [...plans.values()], now) : null;
   return rows.map(({ price_cents, approved_by: _approver, needs_replanning, ...row }) => {
@@ -120,12 +115,45 @@ async function presentOrders(db: Store, rows: Row[], driver = false) {
   });
 }
 
+const isActiveOrder = (row: Row) => row.status === 'planned' || row.status === 'in_progress';
+
+function activeOrderPlan(row: Row, now: number): OrderPlan {
+  const plan = planFromRow(row);
+  return row.status === 'in_progress'
+    ? activeInterval(plan, Number(row.actual_start ?? row.starts_at), now)
+    : plan;
+}
+
 function activeInterval(plan: OrderPlan, actualStart: number, now: number): OrderPlan {
   return {
     ...plan,
     startsAt: Math.min(plan.startsAt, actualStart),
     endsAt: Math.max(plan.endsAt, now + 1),
   };
+}
+
+function absenceConflicts(
+  rows: Row[],
+  { employeeId, startsAt, endsAt }: z.infer<typeof absencePeriod>,
+  now: number,
+): AbsenceOrderConflict[] {
+  return rows.flatMap((row) => {
+    if (row.employee_id !== employeeId || !isActiveOrder(row)) return [];
+    const plan = activeOrderPlan(row, now);
+    const overlapStart = Math.max(plan.startsAt, startsAt);
+    const overlapEnd = Math.min(plan.endsAt, endsAt);
+    if (overlapStart >= overlapEnd) return [];
+    return [
+      {
+        id: String(row.id),
+        number: String(row.number),
+        pickup: String(row.pickup),
+        delivery: String(row.delivery),
+        overlapStart,
+        overlapEnd,
+      },
+    ];
+  });
 }
 
 async function checkPlan(db: Store, plan: OrderPlan, now: number, id?: string) {
@@ -515,6 +543,7 @@ export function registerOrders(
     const { start, end } = planningDayWindow(selected);
     const driver = req.user.role === 'driver';
     const result = await db.transaction(async () => {
+      const now = Date.now();
       const rows = await db
         .prepare(
           `${selectedOrder} AND (
@@ -522,13 +551,7 @@ export function registerOrders(
           OR (o.status='in_progress' AND ?=1 AND COALESCE(o.actual_start,o.starts_at)<?)
         )${driver ? " AND o.employee_id=? AND o.status<>'waiting'" : ''} ORDER BY o.starts_at,o.number`,
         )
-        .all(
-          end,
-          start,
-          Number(start < Date.now()),
-          end,
-          ...(driver ? [req.user.employee_id] : []),
-        );
+        .all(end, start, Number(start < now), end, ...(driver ? [req.user.employee_id] : []));
       const absences = driver
         ? []
         : await db
@@ -538,9 +561,37 @@ export function registerOrders(
           WHERE a.starts_at<? AND a.ends_at>? ORDER BY a.starts_at,e.last_name`,
             )
             .all(end, start);
-      return { orders: await presentOrders(db, rows, driver), absences };
+      return {
+        orders: await presentOrders(db, rows, driver),
+        absences: absences.map((absence) => ({
+          ...absence,
+          conflicts: absenceConflicts(
+            rows,
+            {
+              employeeId: String(absence.employee_id),
+              startsAt: Math.max(start, Number(absence.starts_at)),
+              endsAt: Math.min(end, Number(absence.ends_at)),
+            },
+            now,
+          ),
+        })),
+      };
     });
     res.json(result);
+  });
+
+  app.post('/api/dispatch/absences/check', dispatcher, async (req, res) => {
+    const period = absencePeriod.refine(validInterval, intervalError).parse(req.body);
+    const rows = await db
+      .prepare(
+        `SELECT o.* FROM orders o
+         WHERE o.employee_id=? AND o.archived_at IS NULL AND o.status IN ('planned','in_progress')
+           AND (o.starts_at<? OR (o.status='in_progress' AND o.actual_start<?))
+           AND (o.ends_at>? OR o.status='in_progress')
+         ORDER BY o.starts_at,o.number`,
+      )
+      .all(period.employeeId, period.endsAt, period.endsAt, period.startsAt);
+    res.json({ conflicts: absenceConflicts(rows, period, Date.now()) });
   });
 
   app.post('/api/dispatch/absences', dispatcher, async (req, res) => {

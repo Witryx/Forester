@@ -28,6 +28,7 @@ import { fullDate, shortDate, states } from '../lib/format';
 import { absenceLabels, money, orderSlot } from '../lib/order-format';
 import { OrderForm } from './OrderForm';
 import {
+  AbsenceConflictList,
   AbsenceDialog,
   OrderDetailDialog,
   actionLabel,
@@ -451,6 +452,7 @@ function DispatchBoard({
   const [filter, setFilter] = useState<'all' | 'waiting' | 'in_progress' | 'warnings'>('all');
   const data = remote.data;
   const orders = data?.orders ?? [];
+  const absencesWithConflicts = data?.absences.filter((absence) => absence.conflicts.length) ?? [];
   const warnings = orders.filter((order) => order.issues.length);
   const groups = {
     all: {
@@ -623,6 +625,21 @@ function DispatchBoard({
                 </section>
                 <section aria-labelledby="absences-title">
                   <h2 id="absences-title">Nepřítomnost řidičů</h2>
+                  {absencesWithConflicts.length > 0 && (
+                    <div className="absence-conflicts dispatch-absence-conflicts">
+                      <h3>
+                        <AlertTriangle size={16} aria-hidden="true" /> Zakázky v kolizi
+                      </h3>
+                      {absencesWithConflicts.map((absence) => (
+                        <div className="absence-conflict-driver" key={absence.id}>
+                          <strong>
+                            {absence.driver_name} · {absenceLabels[absence.kind]}
+                          </strong>
+                          <AbsenceConflictList conflicts={absence.conflicts} open={open} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="dispatch-rail-body">
                     {data.absences.length ? (
                       <ul>

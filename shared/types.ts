@@ -107,6 +107,14 @@ export interface OrderList {
   pages: number;
 }
 export type AbsenceKind = 'vacation' | 'sick' | 'off_duty';
+export interface AbsenceOrderConflict {
+  id: string;
+  number: string;
+  pickup: string;
+  delivery: string;
+  overlapStart: number;
+  overlapEnd: number;
+}
 export interface DispatchAbsence {
   id: string;
   employee_id: string;
@@ -114,6 +122,7 @@ export interface DispatchAbsence {
   starts_at: number;
   ends_at: number;
   driver_name: string;
+  conflicts: AbsenceOrderConflict[];
 }
 export interface DispatchDay {
   orders: Order[];

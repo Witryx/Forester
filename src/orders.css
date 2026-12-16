@@ -503,6 +503,62 @@
   justify-content: space-between;
   gap: 8px;
 }
+.absence-conflicts {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--order-warning-bg);
+  color: var(--order-warning);
+  overflow-wrap: anywhere;
+}
+.absence-conflicts h3 {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.absence-conflicts h3 svg {
+  flex: none;
+  margin-top: 2px;
+}
+.absence-conflict-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+.absence-conflict-list li {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+}
+.absence-conflict-list .order-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.absence-conflicts p {
+  margin-top: 9px;
+  font-size: 13px;
+}
+.dispatch-absence-conflicts {
+  margin-bottom: 8px;
+}
+.absence-conflict-driver + .absence-conflict-driver {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.absence-conflict-driver > strong {
+  display: block;
+  margin-bottom: 5px;
+}
+.absence-preview-status {
+  font-size: 13px;
+  color: var(--order-muted);
+}
 .order-dialog {
   font-size: 14px;
 }

@@ -18,7 +18,7 @@ export const money = new Intl.NumberFormat('cs-CZ', {
 export const orderMoment = (instant: number) => `${shortDate(instant)} ${time(instant)}`;
 export const canEditOrder = (order: Order) =>
   order.status === 'waiting' || order.status === 'planned';
-export function orderSlot(order: Order, day?: string) {
+export function orderSlot(order: Pick<Order, 'starts_at' | 'ends_at'>, day?: string) {
   const from = planningDate(order.starts_at);
   const to = planningDate(order.ends_at);
   if (day)
