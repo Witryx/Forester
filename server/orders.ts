@@ -87,13 +87,25 @@ async function findOrder(db: Store, req: Request, id: string) {
 }
 
 async function presentOrders(db: Store, rows: Row[], driver = false) {
-  const active = (row: Row) => row.status === 'planned' || row.status === 'in_progress';
-  const plans = rows.filter(active).map(planFromRow);
   const now = Date.now();
-  const issues = plans.length ? await orderAvailability(db, plans, now) : null;
+  const plans = new Map(
+    rows
+      .filter((row) => row.status === 'planned' || row.status === 'in_progress')
+      .map((row) => {
+        const plan = planFromRow(row);
+        return [
+          row.id,
+          row.status === 'in_progress'
+            ? activeInterval(plan, Number(row.actual_start ?? row.starts_at), now)
+            : plan,
+        ] as const;
+      }),
+  );
+  const issues = plans.size ? await orderAvailability(db, [...plans.values()], now) : null;
   return rows.map(({ price_cents, approved_by: _approver, needs_replanning, ...row }) => {
-    const warnings = active(row) && issues ? issues(planFromRow(row), String(row.id)) : [];
-    if (active(row) && needs_replanning && !warnings.length)
+    const plan = plans.get(row.id);
+    const warnings = plan && issues ? issues(plan, String(row.id)) : [];
+    if (plan && needs_replanning && !warnings.length)
       warnings.push({ field: 'plan', message: 'Zakázka vyžaduje kontrolu dispečerem.' });
     if (row.status === 'in_progress' && Number(row.ends_at) <= now)
       warnings.push({ field: 'plan', message: 'Zakázka stále probíhá po plánovaném konci.' });
@@ -106,6 +118,14 @@ async function presentOrders(db: Store, rows: Row[], driver = false) {
           : warnings,
     };
   });
+}
+
+function activeInterval(plan: OrderPlan, actualStart: number, now: number): OrderPlan {
+  return {
+    ...plan,
+    startsAt: Math.min(plan.startsAt, actualStart),
+    endsAt: Math.max(plan.endsAt, now + 1),
+  };
 }
 
 async function checkPlan(db: Store, plan: OrderPlan, now: number, id?: string) {
@@ -449,14 +469,7 @@ export function registerOrders(
       const plan = planFromRow(old);
       const now = Date.now();
       if (status === 'planned' || status === 'in_progress') {
-        const effectivePlan =
-          status === 'in_progress'
-            ? {
-                ...plan,
-                startsAt: Math.min(plan.startsAt, now),
-                endsAt: Math.max(plan.endsAt, now + 1),
-              }
-            : plan;
+        const effectivePlan = status === 'in_progress' ? activeInterval(plan, now, now) : plan;
         try {
           await checkPlan(db, effectivePlan, now, id);
         } catch (error) {

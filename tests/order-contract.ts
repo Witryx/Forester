@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DispatchDay, OrderDetail, OrderList, PlanningIssue } from '../shared/types';
-import { planningDate, shiftPlanningDate } from '../shared/planning-time';
+import { planningDate, planningZone, shiftPlanningDate } from '../shared/planning-time';
 import { driverBody, trailerBody, vehicleBody, type HttpFixture } from './fleet-contract';
 
 export function orderContract(label: string, fixture: () => Promise<HttpFixture>) {
@@ -187,7 +187,40 @@ export function orderContract(label: string, fixture: () => Promise<HttpFixture>
         'PATCH',
       );
       assert.equal(start.status, 200, await start.clone().text());
-      assert.ok((await detail(id)).actual_start);
+      const actualStart = (await detail(id)).actual_start;
+      assert.ok(actualStart);
+      const earlyCheck = await call('/api/orders/check', {
+        ...assigned,
+        startsAt: new Date(actualStart).toISOString(),
+        endsAt: new Date(actualStart + 60_000).toISOString(),
+      });
+      assert.equal(earlyCheck.status, 200);
+      const earlyConflicts = (await earlyCheck.json()) as { issues: PlanningIssue[] };
+      const actualTime = new Intl.DateTimeFormat('cs-CZ', {
+        timeZone: planningZone,
+        day: 'numeric',
+        month: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(actualStart);
+      assert.ok(earlyConflicts.issues[0]?.message.includes(`(${actualTime} – `));
+      const earlyLeave = await created('/api/dispatch/absences', {
+        employeeId: driver,
+        kind: 'sick',
+        startsAt: new Date(actualStart - 60_000).toISOString(),
+        endsAt: new Date(actualStart + 60_000).toISOString(),
+      });
+      assert.match((await detail(id)).issues[0]?.message, /Řidič: Nemoc/);
+      const todayDispatch = await call(`/api/dispatch?day=${planningDate(actualStart)}`);
+      assert.equal(todayDispatch.status, 200);
+      const earlyTrip = ((await todayDispatch.json()) as DispatchDay).orders.find(
+        (order) => order.id === id,
+      );
+      assert.match(earlyTrip?.issues[0]?.message ?? '', /Řidič: Nemoc/);
+      assert.equal(
+        (await call(`/api/dispatch/absences/${earlyLeave}`, undefined, 'DELETE')).status,
+        200,
+      );
       assert.equal(
         (await call(`/api/orders/${id}/status`, { status: 'cancelled', version: 4 }, 'PATCH'))
           .status,
@@ -218,6 +251,25 @@ export function orderContract(label: string, fixture: () => Promise<HttpFixture>
       );
       assert.equal((await detail(adjacent)).cancellationReason, 'Změna nakládky');
       assert.equal(await reservations(adjacent), 0);
+
+      const now = Date.now();
+      const overdue = await created('/api/orders', {
+        ...assigned,
+        startsAt: new Date(now - 7_200_000).toISOString(),
+        endsAt: new Date(now - 3_600_000).toISOString(),
+      });
+      const startOverdue = await call(
+        `/api/orders/${overdue}/status`,
+        { status: 'in_progress', version: 1 },
+        'PATCH',
+      );
+      assert.equal(startOverdue.status, 200, await startOverdue.clone().text());
+      await f.db
+        .prepare('INSERT INTO downtimes (id,vehicle_id,kind,starts_at,reason) VALUES (?,?,?,?,?)')
+        .run('late-downtime', vehicle, 'service', now - 60_000, 'Servis');
+      const overdueWarnings = (await detail(overdue)).issues.map((issue) => issue.message);
+      assert.match(overdueWarnings.join(' '), /Tahač: Servis/);
+      assert.match(overdueWarnings.join(' '), /stále probíhá po plánovaném konci/);
     } finally {
       await f.close();
     }

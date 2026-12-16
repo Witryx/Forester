@@ -7,9 +7,9 @@ import {
   type PlanningIssue,
 } from '../../shared/types';
 import { parsePlanningTime, planningLocalTime } from '../../shared/planning-time';
-import { api } from '../api';
+import { ApiError, api } from '../api';
 import { Button, Dialog, Field, Message } from '../components/ui';
-import { fleetStates } from '../lib/order-format';
+import { canEditOrder, fleetStates } from '../lib/order-format';
 
 function draftFor(day: string, order?: Order) {
   const unit = (value: number | null | undefined, factor: number) =>
@@ -89,16 +89,18 @@ export function OrderForm({
   order,
   options,
   onClose,
+  onConflict,
   onSaved,
 }: {
   day: string;
   order?: Order;
   options: OrderOptions;
   onClose: () => void;
+  onConflict: () => void;
   onSaved: (result: { id: string; number: string }) => void;
 }) {
-  const [initial] = useState(() => draftFor(day, order));
-  const [draft, setDraft] = useState(initial);
+  const [baseline, setBaseline] = useState(() => ({ order, draft: draftFor(day, order) }));
+  const [draft, setDraft] = useState(baseline.draft);
   const [checked, setChecked] = useState<{
     key: string;
     issues: PlanningIssue[];
@@ -128,8 +130,10 @@ export function OrderForm({
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
       set(key, e.target.value),
   });
-  const startsAt = isoInput(draft.startsAt, order?.starts_at);
-  const endsAt = isoInput(draft.endsAt, order?.ends_at);
+  const stale = order?.version !== baseline.order?.version;
+  const editable = !order || canEditOrder(order);
+  const startsAt = isoInput(draft.startsAt, baseline.order?.starts_at);
+  const endsAt = isoInput(draft.endsAt, baseline.order?.ends_at);
   const validTime = !!startsAt && !!endsAt && endsAt > startsAt;
   const plan = {
     startsAt,
@@ -143,6 +147,8 @@ export function OrderForm({
     approvedCapacityKg: scaled(draft.capacity, 1000),
   };
   const canCheck =
+    editable &&
+    !stale &&
     validTime &&
     (draft.status === 'planned' || draft.employeeId || draft.vehicleId || draft.trailerId);
   const checkKey = canCheck
@@ -193,6 +199,7 @@ export function OrderForm({
   }
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (saving || stale || !editable) return;
     if (!validTime) {
       setError(
         new Error(
@@ -220,22 +227,35 @@ export function OrderForm({
             priceCents: scaled(draft.price, 100),
             note: draft.note,
             status: draft.status,
-            version: order?.version,
+            version: baseline.order?.version,
           },
         },
       );
       onSaved(result);
     } catch (issue) {
       setError(issue);
+      if (order && issue instanceof ApiError && issue.status === 409) onConflict();
     } finally {
       setSaving(false);
     }
   }
   const invalid = (field: PlanningIssue['field']) =>
     !!check?.issues.some((issue) => issue.field === field);
-  const dirty = Object.keys(initial).some(
-    (key) => draft[key as keyof Draft] !== initial[key as keyof Draft],
+  const dirty = Object.keys(baseline.draft).some(
+    (key) => draft[key as keyof Draft] !== baseline.draft[key as keyof Draft],
   );
+  function reloadOrder() {
+    if (dirty && !window.confirm('Zahodit neuložené změny?')) return;
+    if (!editable) {
+      onClose();
+      return;
+    }
+    const current = draftFor(day, order);
+    setBaseline({ order, draft: current });
+    setDraft(current);
+    setChecked(undefined);
+    setError(null);
+  }
   return (
     <Dialog
       title={order ? `Upravit ${order.number}` : 'Nová zakázka'}
@@ -395,7 +415,20 @@ export function OrderForm({
           </Field>
         </section>
         <div className="order-save">
-          <Message error={error} />
+          {stale || !editable ? (
+            <div className="order-edit-conflict" role="status">
+              <span>
+                {editable
+                  ? 'Zakázka se mezitím změnila. Pro další úpravy načtěte její aktuální verzi.'
+                  : 'Zakázku v aktuálním stavu už nelze upravit.'}
+              </span>
+              <Button secondary disabled={saving} onClick={reloadOrder}>
+                {editable ? 'Načíst aktuální verzi' : 'Zobrazit detail'}
+              </Button>
+            </div>
+          ) : (
+            <Message error={error} />
+          )}
           <div className="order-dialog-actions">
             <Button
               secondary
@@ -406,7 +439,7 @@ export function OrderForm({
             >
               Zpět
             </Button>
-            <Button type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving || stale || !editable}>
               {saving ? 'Ukládám…' : 'Uložit zakázku'}
             </Button>
           </div>

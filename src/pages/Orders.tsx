@@ -86,6 +86,7 @@ function OrderTable({
   driver,
   pending,
   open,
+  assign,
   onStatus,
 }: {
   rows: Order[];
@@ -93,6 +94,7 @@ function OrderTable({
   driver: boolean;
   pending?: string;
   open: (id: string) => void;
+  assign?: (id: string) => void;
   onStatus?: (order: Order, next: OrderStatus) => void;
 }) {
   const showPrice = !day && !driver && rows.some((order) => order.price_cents != null);
@@ -165,6 +167,10 @@ function OrderTable({
                         ? 'Zkontrolovat'
                         : actionLabel(next)}
                   </Button>
+                ) : assign && order.status === 'waiting' ? (
+                  <Button secondary onClick={() => assign(order.id)}>
+                    Přiřadit
+                  </Button>
                 ) : (
                   <button
                     className="icon-button"
@@ -219,7 +225,8 @@ function OrdersList({
     return () => clearTimeout(timer);
   }, [search, filters.q]);
   const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
-  const remote = useOrderData<OrderList>(`/orders?${query}`, revision);
+  const invalidRange = !!(filters.from && filters.to && filters.to < filters.from);
+  const remote = useOrderData<OrderList>(invalidRange ? '' : `/orders?${query}`, revision);
   const activeFilters = [filters.from, filters.to, filters.employee, filters.equipment].filter(
     Boolean,
   ).length;
@@ -266,9 +273,15 @@ function OrdersList({
             onChange={(e) => setSearch(e.target.value)}
           />
         </label>
-        <Button secondary onClick={() => setExpanded(!expanded)}>
+        <button
+          className="btn-secondary"
+          type="button"
+          aria-expanded={expanded}
+          aria-controls="order-filter-fields"
+          onClick={() => setExpanded(!expanded)}
+        >
           <SlidersHorizontal size={15} /> Filtry{activeFilters ? ` (${activeFilters})` : ''}
-        </Button>
+        </button>
         <label className="order-sort">
           <ArrowDown size={15} aria-hidden="true" />
           <select
@@ -284,66 +297,78 @@ function OrdersList({
           </select>
         </label>
       </div>
-      {expanded && (
-        <div className="order-filter-fields">
-          <Field label="Od">
-            <input
-              type="date"
-              min="1900-01-01"
-              max="9998-12-31"
-              value={filters.from}
-              onChange={(e) => set('from', e.target.value)}
-            />
-          </Field>
-          <Field label="Do">
-            <input
-              type="date"
-              min="1900-01-01"
-              max="9998-12-31"
-              value={filters.to}
-              onChange={(e) => set('to', e.target.value)}
-            />
-          </Field>
-          {!driver && (
-            <>
-              <Field label="Řidič">
-                <select value={filters.employee} onChange={(e) => set('employee', e.target.value)}>
-                  <option value="">Všichni</option>
-                  {options?.drivers.map((driver) => (
-                    <option key={driver.id} value={driver.id}>
-                      {driver.first_name} {driver.last_name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Technika">
-                <select
-                  value={filters.equipment}
-                  onChange={(e) => set('equipment', e.target.value)}
-                >
-                  <option value="">Všechna</option>
-                  <optgroup label="Tahače">
-                    {options?.vehicles.map((vehicle) => (
-                      <option key={vehicle.id} value={vehicle.id}>
-                        {vehicle.plate}
+      <div id="order-filter-fields" hidden={!expanded}>
+        {expanded && (
+          <div className="order-filter-fields">
+            <Field label="Od">
+              <input
+                type="date"
+                min="1900-01-01"
+                max="9998-12-31"
+                value={filters.from}
+                onChange={(e) => set('from', e.target.value)}
+              />
+            </Field>
+            <Field label="Do">
+              <input
+                type="date"
+                min="1900-01-01"
+                max="9998-12-31"
+                value={filters.to}
+                aria-invalid={invalidRange || undefined}
+                aria-describedby={invalidRange ? 'order-range-error' : undefined}
+                onChange={(e) => set('to', e.target.value)}
+              />
+            </Field>
+            {!driver && (
+              <>
+                <Field label="Řidič">
+                  <select
+                    value={filters.employee}
+                    onChange={(e) => set('employee', e.target.value)}
+                  >
+                    <option value="">Všichni</option>
+                    {options?.drivers.map((driver) => (
+                      <option key={driver.id} value={driver.id}>
+                        {driver.first_name} {driver.last_name}
                       </option>
                     ))}
-                  </optgroup>
-                  <optgroup label="Návěsy">
-                    {options?.trailers.map((trailer) => (
-                      <option key={trailer.id} value={trailer.id}>
-                        {trailer.plate}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-              </Field>
-            </>
-          )}
-          <Button secondary onClick={reset}>
-            Vymazat filtry
-          </Button>
-        </div>
+                  </select>
+                </Field>
+                <Field label="Technika">
+                  <select
+                    value={filters.equipment}
+                    onChange={(e) => set('equipment', e.target.value)}
+                  >
+                    <option value="">Všechna</option>
+                    <optgroup label="Tahače">
+                      {options?.vehicles.map((vehicle) => (
+                        <option key={vehicle.id} value={vehicle.id}>
+                          {vehicle.plate}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Návěsy">
+                      {options?.trailers.map((trailer) => (
+                        <option key={trailer.id} value={trailer.id}>
+                          {trailer.plate}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </Field>
+              </>
+            )}
+            <Button secondary onClick={reset}>
+              Vymazat filtry
+            </Button>
+          </div>
+        )}
+      </div>
+      {invalidRange && (
+        <p id="order-range-error" className="error" role="alert">
+          Datum Do musí být stejné jako datum Od nebo pozdější.
+        </p>
       )}
       <LoadError error={remote.error} retry={remote.retry} />
       {remote.data ? (
@@ -381,6 +406,7 @@ function OrdersList({
           )}
         </section>
       ) : (
+        !invalidRange &&
         !remote.error && (
           <p className="order-loading" role="status">
             Načítám zakázky…
@@ -406,6 +432,7 @@ function DispatchBoard({
   driver,
   revision,
   open,
+  assign,
   addAbsence,
   changed,
 }: {
@@ -414,16 +441,43 @@ function DispatchBoard({
   driver: boolean;
   revision: number;
   open: (id: string) => void;
+  assign?: (id: string) => void;
   addAbsence: () => void;
   changed: (message: string) => void;
 }) {
   const remote = useOrderData<DispatchDay>(`/dispatch?day=${day}`, revision);
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState<unknown>();
+  const [filter, setFilter] = useState<'all' | 'waiting' | 'in_progress' | 'warnings'>('all');
   const data = remote.data;
-  const warnings = data?.orders.filter((order) => order.issues.length) ?? [];
-  const waiting = data?.orders.filter((order) => order.status === 'waiting').length ?? 0;
-  const running = data?.orders.filter((order) => order.status === 'in_progress').length ?? 0;
+  const orders = data?.orders ?? [];
+  const warnings = orders.filter((order) => order.issues.length);
+  const groups = {
+    all: {
+      label: 'Všechny zakázky',
+      rows: orders,
+      empty: 'Na tento den nejsou zapsané žádné zakázky.',
+    },
+    waiting: {
+      label: 'Čeká na přiřazení',
+      rows: orders.filter((order) => order.status === 'waiting'),
+      empty: 'Žádná zakázka nečeká na přiřazení.',
+    },
+    in_progress: {
+      label: 'Na cestě',
+      rows: orders.filter((order) => order.status === 'in_progress'),
+      empty: 'V tomto dni žádná zakázka právě neprobíhá.',
+    },
+    warnings: {
+      label: 'Ke kontrole',
+      rows: warnings,
+      empty: 'V tomto dni žádná zakázka nevyžaduje kontrolu.',
+    },
+  };
+  const groupsOnScreen = driver
+    ? (['all', 'in_progress', 'warnings'] as const)
+    : (['all', 'waiting', 'in_progress', 'warnings'] as const);
+  const current = groups[filter];
   function selectDay(next: string) {
     setError(null);
     setDay(next);
@@ -499,48 +553,42 @@ function DispatchBoard({
       <Message error={error} />
       {data ? (
         <>
-          <dl className={`dispatch-counts ${driver ? 'own-dispatch-counts' : ''}`}>
-            <div>
-              <dt>Zakázky</dt>
-              <dd>{data.orders.length}</dd>
-            </div>
-            {!driver && (
-              <div>
-                <dt>Čeká na přiřazení</dt>
-                <dd>{waiting}</dd>
-              </div>
-            )}
-            <div>
-              <dt>Na cestě</dt>
-              <dd>{running}</dd>
-            </div>
-            <div className={warnings.length ? 'dispatch-count-warning' : ''}>
-              <dt>
-                {!driver && warnings.length ? (
-                  <a href="#warnings-title">
-                    Ke kontrole <ArrowRight size={13} />
-                  </a>
-                ) : (
-                  'Ke kontrole'
-                )}
-              </dt>
-              <dd>{warnings.length}</dd>
-            </div>
-          </dl>
+          <div
+            className={`dispatch-counts ${driver ? 'own-dispatch-counts' : ''}`}
+            role="group"
+            aria-label="Filtr denního plánu"
+          >
+            {groupsOnScreen.map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={key === filter}
+                aria-controls="dispatch-trips"
+                className={
+                  key === 'warnings' && warnings.length ? 'dispatch-count-warning' : undefined
+                }
+                onClick={() => setFilter(key)}
+              >
+                <span>{groups[key].label}</span>
+                <strong>{groups[key].rows.length}</strong>
+              </button>
+            ))}
+          </div>
           <div className={`dispatch-grid ${driver ? 'own-dispatch' : ''}`}>
-            <section aria-labelledby="trips-title" className="dispatch-trips">
-              <h2 id="trips-title">Jízdy v plánu</h2>
-              {data.orders.length ? (
+            <section aria-labelledby="trips-title" className="dispatch-trips" id="dispatch-trips">
+              <h2 id="trips-title">{filter === 'all' ? 'Jízdy v plánu' : current.label}</h2>
+              {current.rows.length ? (
                 <OrderTable
-                  rows={data.orders}
+                  rows={current.rows}
                   day={day}
                   driver={driver}
                   open={open}
+                  assign={assign}
                   onStatus={change}
                   pending={pending}
                 />
               ) : (
-                <OrderEmpty title="Na tento den nejsou zapsané žádné zakázky." />
+                <OrderEmpty title={current.empty} />
               )}
             </section>
             {!driver && (
@@ -649,13 +697,13 @@ export function OrderWorkspace({ dispatch, driver }: { dispatch: boolean; driver
       window.clearInterval(timer);
     };
   }, []);
-  function open(id: string | null) {
+  function open(id: string | null, edit = false) {
     const url = new URL(window.location.href);
     if (id) url.searchParams.set('zakazka', id);
     else url.searchParams.delete('zakazka');
     window.history[id && !selected ? 'pushState' : 'replaceState'](null, '', url);
     setSelected(id);
-    setMode(null);
+    setMode(edit ? 'edit' : null);
   }
   function changed(message: string) {
     setRevision((value) => value + 1);
@@ -690,6 +738,7 @@ export function OrderWorkspace({ dispatch, driver }: { dispatch: boolean; driver
           driver={driver}
           revision={revision}
           open={open}
+          assign={driver ? undefined : (id) => open(id, true)}
           addAbsence={() => setMode('absence')}
           changed={changed}
         />
@@ -714,6 +763,7 @@ export function OrderWorkspace({ dispatch, driver }: { dispatch: boolean; driver
           order={mode === 'edit' ? detail.data : undefined}
           options={options.data}
           onClose={closeForm}
+          onConflict={detail.retry}
           onSaved={(result) => {
             changed(`Zakázka ${result.number} byla uložena.`);
             open(result.id);

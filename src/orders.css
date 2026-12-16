@@ -405,32 +405,37 @@
 .own-dispatch-counts {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.dispatch-counts > div {
+.dispatch-counts > button {
+  display: grid;
+  gap: 2px;
+  text-align: left;
   padding: 12px 16px;
+  border-bottom: 2px solid transparent;
 }
-.dispatch-counts > div + div {
+.dispatch-counts > button + button {
   border-left: 1px solid var(--border);
 }
-.dispatch-counts dt {
+.dispatch-counts > button:hover,
+.dispatch-counts > button[aria-pressed='true'] {
+  background: var(--order-frame);
+}
+.dispatch-counts > button[aria-pressed='true'] {
+  border-bottom-color: var(--green);
+}
+.dispatch-counts > button:focus-visible {
+  outline-offset: -3px;
+}
+.dispatch-counts span {
   font-size: 13px;
   color: var(--order-muted);
 }
-.dispatch-counts dd {
-  margin: 2px 0 0;
+.dispatch-counts strong {
   font-size: 23px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.dispatch-count-warning dd {
+.dispatch-count-warning :is(strong, span) {
   color: var(--order-warning);
-}
-.dispatch-count-warning a {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-}
-.dispatch-count-warning a:hover {
-  text-decoration: underline;
 }
 /* The route list fills the remaining width after the 270px rail and 24px gutter. */
 .dispatch-grid {
@@ -579,6 +584,20 @@
 }
 .order-save .error {
   margin-bottom: 8px;
+}
+.order-edit-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  background: var(--order-warning-bg);
+  color: var(--order-warning);
+}
+.order-edit-conflict span {
+  flex: 1 1 230px;
 }
 .order-planning-status {
   margin-top: 12px;
@@ -864,16 +883,16 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-bottom: 15px;
   }
-  .dispatch-counts > div {
+  .dispatch-counts > button {
     padding: 8px 10px;
   }
-  .dispatch-counts > div:nth-child(odd) {
+  .dispatch-counts > button:nth-child(odd) {
     border-left: 0;
   }
-  .dispatch-counts > div:nth-child(n + 3) {
+  .dispatch-counts > button:nth-child(n + 3) {
     border-top: 1px solid var(--border);
   }
-  .own-dispatch-counts > div:last-child {
+  .own-dispatch-counts > button:last-child {
     grid-column: 1 / -1;
   }
   .dispatch-grid,

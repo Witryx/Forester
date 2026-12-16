@@ -12,7 +12,13 @@ import { planningDayWindow } from '../../shared/planning-time';
 import { api } from '../api';
 import { Badge, Button, Dialog, Field, Message } from '../components/ui';
 import { fullDate, states, time } from '../lib/format';
-import { absenceLabels, formatMeasure, money, orderMoment } from '../lib/order-format';
+import {
+  absenceLabels,
+  canEditOrder,
+  formatMeasure,
+  money,
+  orderMoment,
+} from '../lib/order-format';
 
 const transitionLabels: Record<OrderStatus, string> = {
   waiting: 'Vrátit k přiřazení',
@@ -53,7 +59,7 @@ export function OrderDetailDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
   const mainAction = statusAction(order.status);
-  const canEdit = !driver && (order.status === 'waiting' || order.status === 'planned');
+  const canEdit = !driver && canEditOrder(order);
   const secondary = driver
     ? []
     : orderTransitions[order.status].filter(

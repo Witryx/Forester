@@ -50,6 +50,13 @@ const stamp = new Intl.DateTimeFormat('cs-CZ', {
   minute: '2-digit',
 });
 
+function bookingStart(booking: Row) {
+  const planned = Number(booking.starts_at);
+  return booking.status === 'in_progress' && booking.actual_start !== null
+    ? Math.min(Number(booking.actual_start), planned)
+    : planned;
+}
+
 export function planFromRow(row: Row): OrderPlan {
   return {
     startsAt: Number(row.starts_at),
@@ -144,18 +151,14 @@ export async function orderAvailability(db: Store, plans: OrderPlan[], now: numb
       const conflict = bookings.find((booking) => {
         if (booking.order_id === orderId || booking[key] !== id) return false;
         const running = booking.status === 'in_progress';
-        const start =
-          running && booking.actual_start !== null
-            ? Math.min(Number(booking.actual_start), Number(booking.starts_at))
-            : Number(booking.starts_at);
         const end = running && Number(booking.ends_at) <= now ? Infinity : Number(booking.ends_at);
-        return start < plan.endsAt && plan.startsAt < end;
+        return bookingStart(booking) < plan.endsAt && plan.startsAt < end;
       });
       if (conflict) {
         const when =
           conflict.status === 'in_progress' && Number(conflict.ends_at) <= now
             ? 'stále probíhá'
-            : `${stamp.format(Number(conflict.starts_at))} – ${stamp.format(Number(conflict.ends_at))}`;
+            : `${stamp.format(bookingStart(conflict))} – ${stamp.format(Number(conflict.ends_at))}`;
         result.push({
           field,
           message: `${label}: kolize se zakázkou ${conflict.number} (${when}).`,
